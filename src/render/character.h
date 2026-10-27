@@ -6,8 +6,12 @@ namespace render {
 
 // Character draw region (shared with the renderer; main.cpp lays out the
 // top/bottom UI around it). Single source of truth so they can't drift.
-// (namespace-scope constexpr already has internal linkage -- no C++17 inline)
-constexpr int REG_X = 0, REG_Y = 30, REG_W = 240, REG_H = 150;
+// Under the top bar and the state label, exactly the GIF box's height: the
+// whole width standing, the left column lying down. Set by layoutRegion()
+// at boot, from the panel's orientation.
+extern int REG_X, REG_Y, REG_W, REG_H;
+constexpr int REG_W_MAX = 240; // static row buffers
+void layoutRegion(bool landscape);
 
 // Official-look character: plays a GIF pack (clawd) from LittleFS via
 // AnimatedGIF. State names match upstream manifest.json:

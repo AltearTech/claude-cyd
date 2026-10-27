@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""On-demand bridge: Claude Code hooks -> CYD buddy over USB, BLE or WiFi.
+"""On-demand bridge: Claude Code hooks -> CYD buddy over USB or WiFi.
 
 buddy_hook.py POSTs a small HTTP surface (POST /event, POST /ask,
 GET /decision, GET /) to 127.0.0.1, and this bridge relays it to the device
-over whichever link is available -- the USB cable, Bluetooth LE, or the LAN.
+over whichever link is available -- the USB cable or the LAN.
 All three carry the same messages: host->device envelopes
 {"k":kind,"tok":token,"d":{...}} and device->host JSON {"t":"decision"|
 "info",...}; only the framing differs (docs/DESIGN.md §3).
@@ -18,28 +18,24 @@ CLI (talks to the running bridge, starting one if needed):
   python buddy_bridge.py wifi --off
   python buddy_bridge.py stop                         # e.g. before flashing
 """
+import glob
 import json
 import os
+import re
 import threading
 import time
 
-SERVICE_UUID = "177b0001-6f32-4ea3-b878-866e7628de1f"
-INGRESS_UUID = "177b0002-6f32-4ea3-b878-866e7628de1f"
-OUTBOX_UUID = "177b0003-6f32-4ea3-b878-866e7628de1f"  # decisions + info
-DECISION_UUID = OUTBOX_UUID  # (its old name)
-DEVICE_NAME = "claude-cyd"
 DEVICE_HOST = "claude-cyd.local"  # mDNS name the device announces on WiFi
 WIFI_PORT = 8788                  # the device's line-protocol TCP port
 LINE_PREFIX = b"@buddy "          # device->host lines on USB / TCP streams
 
-TRANSPORTS = ("usb", "ble", "wifi")  # "auto" order: cable, radio, LAN
+TRANSPORTS = ("usb", "wifi")  # "auto" order: cable, then LAN (BLE was dropped)
 # USB-serial bridges a CYD may carry (CH340, CP210x, FTDI, native Espressif);
 # other serial devices are never probed, so nothing else gets our JSON.
 USB_VIDS = {0x1A86, 0x10C4, 0x0403, 0x303A}
 
 IDLE_EXIT_S = 600     # no HTTP request this long -> exit (Claude idle)
 SCAN_WINDOW_S = 90    # connect attempts after start/disconnect, then dormant
-DORMANT_SCAN_S = 10   # short BLE rescan length while dormant
 DORMANT_GAP_S = 300   # minimum gap between dormant attempts
 RETRY_S = 5           # gap between attempts while not dormant
 PING_S = 30           # stream links: keepalive (the device counts them "up"
@@ -48,10 +44,15 @@ HANDSHAKE_S = 6       # stream links: wait this long for the device's info
                       # reply (covers a boot if opening the port reset it)
 ASK_HOLD_S = 30       # an unanswered prompt blocks new ones this long (>= the
                       # hook's ~26 s decision poll + its 4 s /ask POST)
+ASK_Q_HOLD_S = 125    # same for an AskUserQuestion prompt (hook polls 120 s)
+USAGE_ASK_S = 180     # plan limits (/usage) asked of Claude Code this often
+USAGE_SEND_S = 60     # ... and re-sent this often (a rebooted device catches up)
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CFG = os.path.join(CLAUDE_DIR, "buddy.json")
 DEVICE_CACHE = os.path.join(CLAUDE_DIR, "buddy_device.json")  # learned WiFi IP
+QUEUE_STATE = os.path.join(CLAUDE_DIR, "buddy_queue.json")    # hooks' live sessions
+LOCAL_SESSION = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")    # Claude Desktop's rule
 
 
 def make_envelope(kind, token, body):
@@ -75,7 +76,7 @@ def parse_line(raw):
 
 
 def transport_order(cfg):
-    """buddy.json "transport": "auto" (default) | "usb" | "ble" | "wifi" |
+    """buddy.json "transport": "auto" (default) | "usb" | "wifi" |
     a list like ["usb", "wifi"] -> the transports to try, in order."""
     t = cfg.get("transport", "auto")
     if isinstance(t, str):
@@ -102,6 +103,115 @@ def load_cfg():
         return c if isinstance(c, dict) else {}
     except Exception:
         return {}
+
+
+def fetch_usage(timeout=40):
+    """The plan limits Claude Code's /usage shows, through its SDK control
+    protocol: one get_usage request, no prompt (no model call), hooks off (so
+    the probe session never reaches the device or any hook). It runs on the
+    CLI's own claude.ai login -- the host session's CLAUDE*/ANTHROPIC* env is
+    dropped, since a long-lived bridge must not lean on one session's auth.
+    Returns the rate_limits dict, or None (no CLI, not logged in, error)."""
+    import shutil
+    import subprocess  # rare path: keep its import cost off the bridge start
+    exe = shutil.which("claude") or os.path.join(
+        os.path.expanduser("~"), ".local", "bin",
+        "claude.exe" if sys.platform == "win32" else "claude")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+    req = {"type": "control_request", "request_id": "usage",
+           "request": {"subtype": "get_usage", "skip_behaviors": True}}
+    kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # no window
+    try:
+        p = subprocess.Popen(
+            [exe, "-p", "--input-format", "stream-json", "--output-format",
+             "stream-json", "--verbose", "--settings", '{"disableAllHooks": true}'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=env, **kw)
+    except OSError:
+        return None
+    killer = threading.Timer(timeout, p.kill)
+    killer.start()
+    try:
+        p.stdin.write((json.dumps(req) + "\n").encode())
+        p.stdin.flush()
+        for raw in p.stdout:
+            try:
+                o = json.loads(raw)
+            except ValueError:
+                continue
+            if o.get("type") == "control_response":
+                r = o.get("response") or {}
+                r = r.get("response", r)
+                rl = r.get("rate_limits") if isinstance(r, dict) else None
+                return rl if isinstance(rl, dict) else None
+        return None
+    except OSError:
+        return None
+    finally:
+        killer.cancel()
+        try:
+            p.stdin.close()
+            p.wait(10)
+        except Exception:
+            p.kill()
+
+
+def usage_body(rl, now=None):
+    """get_usage's rate_limits -> the device's "usage" envelope body:
+    {"s" | "w" | "f": [percent used, seconds to reset (-1 unknown)]} for the
+    5-hour session, the week (all models) and the week's Fable window; a
+    window Claude doesn't report is left out."""
+    import datetime  # rare path
+    now = time.time() if now is None else now
+
+    def meter(m):
+        if not isinstance(m, dict) or not isinstance(m.get("utilization"), (int, float)):
+            return None
+        r = m.get("resets_at")
+        if isinstance(r, str):  # ISO from the endpoint; numbers are epoch s
+            try:
+                r = datetime.datetime.fromisoformat(r.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                r = None
+        secs = max(0, int(r - now)) if isinstance(r, (int, float)) else -1
+        return [max(0, min(100, int(m["utilization"]))), secs]  # floor, as /usage
+
+    fable = next((m for m in rl.get("model_scoped") or []
+                  if isinstance(m, dict) and "fable" in str(m.get("display_name", "")).lower()),
+                 None)
+    out = {}
+    for k, m in (("s", rl.get("five_hour")), ("w", rl.get("seven_day")), ("f", fable)):
+        v = meter(m)
+        if v:
+            out[k] = v
+    return out
+
+
+def usage_loop(link, fetch=fetch_usage, tick=20):
+    """Bridge thread: asks the plan limits every USAGE_ASK_S while a device is
+    attached and pushes them every USAGE_SEND_S (the countdowns are recomputed
+    at each send, so they stay true between asks)."""
+    rl, asked, sent = None, -1e9, -1e9
+    while not link.quit:
+        now = time.monotonic()
+        if link.cfg.get("usage", True) is False:  # turned off in the tray app
+            time.sleep(tick)
+            continue
+        if link.connected and now - asked >= USAGE_ASK_S:
+            asked = now
+            rl = fetch() or rl  # a failed ask keeps the last answer
+            sent = -1e9
+        if rl and link.connected and link.loop and now - sent >= USAGE_SEND_S:
+            env = make_envelope("usage", link.token, usage_body(rl))
+            link.last_usage = env
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    link.worker.send_ask(env), link.loop).result(timeout=4)
+                sent = now
+            except Exception:
+                pass
+        time.sleep(tick)
 
 
 class LatestSlot:
@@ -133,30 +243,39 @@ class LatestSlot:
 
 
 class DecisionStore:
-    """Latest allow/deny pushed by the device; cleared on each new /ask."""
+    """Latest allow/deny/answer pushed by the device (an answer carries the
+    picked options as a bitmask); cleared on each new /ask."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._decision = ""
+        self._pick = 0
 
     def clear(self):
         with self._lock:
             self._decision = ""
+            self._pick = 0
 
-    def set(self, d):
-        if d in ("allow", "deny"):
+    def set(self, d, pick=0):
+        if d in ("allow", "deny", "answer"):
             with self._lock:
                 self._decision = d
+                self._pick = pick if isinstance(pick, int) else 0
 
     def set_from_notify(self, data):
         try:
-            self.set(json.loads(bytes(data).decode("utf-8")).get("decision", ""))
+            obj = json.loads(bytes(data).decode("utf-8"))
+            self.set(obj.get("decision", ""), obj.get("pick", 0))
         except Exception:
             pass
 
     def get(self):
         with self._lock:
             return self._decision
+
+    def pick(self):
+        with self._lock:
+            return self._pick
 
 
 class AskGate:
@@ -172,14 +291,16 @@ class AskGate:
         self._lock = threading.Lock()
         self._since = None
         self._hold = hold_s
+        self._cur = hold_s  # hold of the prompt in flight (questions run longer)
         self._clock = clock
 
-    def try_begin(self):
+    def try_begin(self, hold_s=None):
         with self._lock:
             now = self._clock()
-            if self._since is not None and now - self._since < self._hold:
+            if self._since is not None and now - self._since < self._cur:
                 return False
             self._since = now
+            self._cur = self._hold if hold_s is None else hold_s
             return True
 
     def end(self):
@@ -197,7 +318,7 @@ class Link:
         self.decisions = DecisionStore()
         self.asks = AskGate()
         self.connected = False
-        self.transport = ""  # "USB" / "BLE" / "WiFi" while connected
+        self.transport = ""  # "USB" / "WiFi" while connected
         self.info = {}       # the device's last info message
         self.info_seq = 0
         self.info_cv = threading.Condition()
@@ -205,6 +326,10 @@ class Link:
         self.worker = None   # Worker, set in main()
         self.last_request = time.monotonic()
         self.quit = False    # POST /quit: exit now
+        # the newest event / usage envelopes, replayed on every (re)connect so a
+        # CYD just powered on shows the projects at once, not at the next hook
+        self.last_event = None
+        self.last_usage = None
 
     def touch(self):
         self.last_request = time.monotonic()
@@ -217,13 +342,17 @@ class Link:
                 self.info = obj
                 self.info_seq += 1
                 self.info_cv.notify_all()
+        elif obj.get("t") == "open":  # a project's tile was tapped
+            if self.cfg.get("open_sessions", True) is not False:
+                threading.Thread(target=open_project, args=(str(obj.get("p", "")),),
+                                 daemon=True).start()
         elif "decision" in obj:  # {"t":"decision",...} (older firmware: no t)
-            self.decisions.set(obj.get("decision"))
+            self.decisions.set(obj.get("decision"), obj.get("pick", 0))
 
 
 def _remember_ip(ip):
     """Cache the device's WiFi address, so a later session can find it over
-    the LAN even when USB and BLE are out of reach."""
+    the LAN even when the USB cable is out."""
     if not ip or not isinstance(ip, str):
         return
     try:
@@ -237,6 +366,73 @@ def _remember_ip(ip):
             json.dump({"ip": ip}, f)
     except Exception:
         pass
+
+
+def session_for(project, queue_path=QUEUE_STATE):
+    """The Claude Code session id a project's tile stands for, from the hooks'
+    live-session list: the one waiting for you, else a working one, else the
+    newest (the tile's own order). "" when none is known."""
+    try:
+        with open(queue_path, "r", encoding="utf-8") as f:
+            sessions = (json.load(f).get("sessions") or {}).values()
+    except Exception:
+        return ""
+    mine = [s for s in sessions
+            if isinstance(s, dict) and s.get("p") == project and s.get("id")]
+    if not mine:
+        return ""
+    best = max(mine, key=lambda s: (bool(s.get("w")) and not s.get("run"),
+                                    bool(s.get("run")), s.get("t", 0)))
+    return str(best["id"])
+
+
+def _desktop_session_dirs():
+    # Store build: %LOCALAPPDATA%\Claude-Data\<package>; installer: %APPDATA%\Claude
+    la, ra = os.environ.get("LOCALAPPDATA", ""), os.environ.get("APPDATA", "")
+    return (glob.glob(os.path.join(la, "Claude-Data", "*", "claude-code-sessions"))
+            + [os.path.join(ra, "Claude", "claude-code-sessions")])
+
+
+def desktop_session(cli_id, dirs=None):
+    """Claude Desktop's own id (local_...) for a Claude Code session id, read
+    from the app's session files; "" when the session isn't one of the app's
+    (e.g. `claude` in a terminal)."""
+    best, at = "", -1
+    for d in _desktop_session_dirs() if dirs is None else dirs:
+        for path in glob.glob(os.path.join(d, "*", "*", "local_*.json")):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    raw = f.read()
+                if cli_id not in raw:
+                    continue
+                o = json.loads(raw)
+            except Exception:
+                continue
+            sid, act = str(o.get("sessionId", "")), o.get("lastActivityAt", 0)
+            if (o.get("cliSessionId") == cli_id and LOCAL_SESSION.match(sid)
+                    and isinstance(act, (int, float)) and act > at):
+                best, at = sid, act
+    return best
+
+
+def open_project(project, opener=None, queue_path=QUEUE_STATE, dirs=None):
+    """The device opened a project's page: show that session in Claude
+    Desktop, which comes to the front with it. Returns the link, or "".
+    shortcut: Windows only (os.startfile) and app sessions only; a terminal
+    session is left alone -- add `open`/xdg-open or a terminal focus if needed."""
+    opener = opener or getattr(os, "startfile", None)
+    cli = session_for(project, queue_path)
+    local = desktop_session(cli, dirs) if cli else ""
+    if not (opener and local):
+        return ""
+    # undocumented: the app's own "Continue Last Claude Code Session" action,
+    # given a session instead of "last"
+    url = "claude://code/continue?session=" + local
+    try:
+        opener(url)
+    except Exception:
+        return ""
+    return url
 
 
 # ---- transports --------------------------------------------------------------
@@ -465,82 +661,7 @@ class TcpTransport(StreamTransport):
             self._closed.set()
 
 
-class BleTransport(Transport):
-    """Bluetooth LE: GATT write per envelope, notifies back. bleak is only
-    needed when this transport is used (so USB/WiFi-only setups skip it)."""
-    name = "BLE"
-
-    def __init__(self, link):
-        super().__init__(link)
-        self._client = None
-        self._dc = None
-
-    async def open(self, dormant=False):
-        try:
-            from bleak import BleakClient, BleakScanner
-        except ImportError:
-            return False
-        try:
-            dev = await BleakScanner.find_device_by_name(
-                DEVICE_NAME, timeout=DORMANT_SCAN_S if dormant else 15.0)
-        except Exception:
-            await asyncio.sleep(5)  # BT stack hiccup (sleep/resume) — retry
-            return False
-        if dev is None:
-            return False
-        loop = asyncio.get_running_loop()
-        dc = self._dc = asyncio.Event()
-
-        # bind THIS attempt's Event: a late callback from an old client must
-        # not trip the next connection
-        def _on_dc(_c, ev=dc):
-            loop.call_soon_threadsafe(ev.set)
-
-        client = BleakClient(dev, disconnected_callback=_on_dc)
-        try:
-            await client.connect()
-            await client.start_notify(OUTBOX_UUID, self._on_notify)
-        except Exception:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-            return False
-        self._client = client
-        try:  # ask for info (WiFi state / address); the link is up regardless
-            await self.send(make_envelope("hello", self.link.token, {}))
-        except Exception:
-            pass
-        return True
-
-    def _on_notify(self, _h, data):
-        try:
-            obj = json.loads(bytes(data).decode("utf-8"))
-        except Exception:
-            return
-        if isinstance(obj, dict):
-            self.link.on_message(obj)
-
-    async def send(self, env):
-        c = self._client
-        if not (c and c.is_connected):
-            raise RuntimeError("not connected")
-        await c.write_gatt_char(INGRESS_UUID, env, response=True)
-
-    async def wait_closed(self):
-        await self._dc.wait()
-
-    async def close(self):
-        c, self._client = self._client, None
-        if c is not None:
-            try:
-                await c.disconnect()
-            except Exception:
-                pass
-
-
-TRANSPORT_CLASSES = {"usb": SerialTransport, "ble": BleTransport,
-                     "wifi": TcpTransport}
+TRANSPORT_CLASSES = {"usb": SerialTransport, "wifi": TcpTransport}
 
 
 class Worker:
@@ -548,7 +669,7 @@ class Worker:
     transports in order, pumps events over the first that connects, and
     starts over when it drops. Budgeted: RETRY_S between attempts for
     SCAN_WINDOW_S after start/disconnect, then dormant (one attempt per
-    DORMANT_GAP_S, short BLE scans) while the device stays away."""
+    DORMANT_GAP_S) while the device stays away."""
 
     def __init__(self, link, order):
         self.link = link
@@ -602,8 +723,8 @@ class Worker:
         finally:
             closed.cancel()
 
-    async def _connect(self, dormant):
-        for name in self.order:
+    async def _connect(self, dormant, names=None):
+        for name in names or self.order:
             t = TRANSPORT_CLASSES[name](self.link)
             try:
                 if await t.open(dormant=dormant):
@@ -619,21 +740,29 @@ class Worker:
         link.loop = asyncio.get_running_loop()
         link.slot.attach(link.loop)
         scan_until = time.monotonic() + SCAN_WINDOW_S
-        last_try = 0.0
+        last_try = last_usb = 0.0
         while True:
-            dormant = time.monotonic() > scan_until
-            gap = DORMANT_GAP_S if dormant else RETRY_S
-            wait = last_try + gap - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(min(wait, 15))
+            now = time.monotonic()
+            dormant = now > scan_until
+            if now - last_try >= (DORMANT_GAP_S if dormant else RETRY_S):
+                last_try = last_usb = now
+                t = await self._connect(dormant)
+            elif dormant and "usb" in self.order and now - last_usb >= RETRY_S:
+                # a cable costs no radio time: a CYD plugged in while dormant
+                # links within seconds instead of at the next full attempt
+                last_usb = now
+                t = await self._connect(dormant, ("usb",))
+            else:
+                await asyncio.sleep(1)
                 continue
-            last_try = time.monotonic()
-            t = await self._connect(dormant)
             if t is None:
                 continue
             self.transport = t
             link.transport, link.connected = t.name, True
             try:
+                for env in (link.last_event, link.last_usage):  # catch it up
+                    if env is not None:
+                        await self._send(t, env)
                 await self._pump(t)
             except Exception:
                 pass
@@ -684,7 +813,10 @@ class Handler(BaseHTTPRequestHandler):
             d = self.link.decisions.get()
             if d:
                 self.link.asks.end()  # answered: the next prompt may go
-            self._send(200, {"decision": d})
+            out = {"decision": d}
+            if d == "answer":
+                out["pick"] = self.link.decisions.pick()
+            self._send(200, out)
         else:
             self._send(200, {"ok": True, "connected": self.link.connected,
                              "link": self.link.transport,
@@ -701,12 +833,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/event":
             # Always accepted: the worker delivers the newest snapshot when it
             # can; a dropped event is healed by the next one.
-            self.link.slot.put(make_envelope("event", tok, body))
+            env = make_envelope("event", tok, body)
+            self.link.last_event = env
+            self.link.slot.put(env)
             self._send(202, {"ok": True})
         elif self.path == "/ask":
             # Synchronous-ish: the hook is blocking on this, so confirm the
             # write actually landed (or fail fast so the hook fails open).
-            if not self.link.asks.try_begin():
+            if not self.link.asks.try_begin(ASK_Q_HOLD_S if "q" in body else None):
                 self._send(409, {"ok": False, "error": "a prompt is pending"})
                 return
             self.link.decisions.clear()
@@ -720,6 +854,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(502, {"ok": False, "error": "write failed"})
         elif self.path == "/wifi":
             self._wifi(tok, body)
+        elif self.path == "/orient":
+            # {"rot": 1 deitada | 0 em pé}: the device stores it and restarts
+            # in that orientation (the tray app's setting)
+            rot = body.get("rot")
+            if not (isinstance(rot, int) and not isinstance(rot, bool) and rot in (0, 1)):
+                self._send(400, {"ok": False, "error": "rot must be 0 or 1"})
+            elif not self.link.connected:
+                self._send(502, {"ok": False, "error": "device not connected"})
+            elif self._deliver(make_envelope("orient", tok, {"rot": rot})):
+                self._send(200, {"ok": True})
+            else:
+                self._send(502, {"ok": False, "error": "write failed"})
         elif self.path == "/quit":
             # free the USB port (e.g. to flash); the next hook event respawns
             # a bridge, so this is only a pause
@@ -730,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _wifi(self, tok, body):
         """{"ssid","pass"} -> the device joins that network (credentials go
-        over USB only: BLE is unencrypted); {"off": true} -> WiFi off and
+        over USB only: the LAN link is unencrypted); {"off": true} -> WiFi off and
         forgotten. Answers with the device's WiFi state once it settles."""
         link = self.link
         off = bool(body.get("off"))
@@ -782,7 +928,11 @@ def _spawn_self():
     if sys.platform == "win32":
         # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         kw["creationflags"] = 0x00000008 | 0x08000000 | 0x00000200
-    subprocess.Popen([sys.executable, os.path.abspath(__file__)], **kw)
+    # a console python.exe without a console opens a terminal: use pythonw.exe
+    exe, w = sys.executable, os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if os.path.basename(exe).lower() == "python.exe" and os.path.isfile(w):
+        exe = w
+    subprocess.Popen([exe, os.path.abspath(__file__)], **kw)
 
 
 def _connected_bridge(port, wait_s=75):
@@ -843,11 +993,16 @@ def cli(argv):
             return 1
         if not st.get("connected"):
             print("bridge running; the buddy isn't reachable right now "
-                  "(USB / BLE / WiFi)")
+                  "(USB / WiFi)")
             return 1
         dev = st.get("device") or {}
         print("link: %s   wifi: %s %s" % (st.get("link"), dev.get("wifi", "?"),
                                           dev.get("ip", "")))
+        if "heap" in dev:  # the screen draws from what's left after the radios
+            print("ram: %d KB livres, maior bloco %d KB"
+                  % (dev["heap"] // 1024, dev.get("maxa", 0) // 1024))
+        if "lmax" in dev:  # the touch is read once per loop pass
+            print("volta mais lenta do loop: %d ms (desde a info anterior)" % dev["lmax"])
         return 0
     if not a.off and not a.ssid:
         ap.error("wifi needs an SSID (or --off)")
@@ -857,7 +1012,7 @@ def cli(argv):
         print("no bridge could be started on port %d" % port)
         return 1
     if not st.get("connected"):
-        print("bridge is up but the buddy isn't reachable (USB / BLE / WiFi)")
+        print("bridge is up but the buddy isn't reachable (USB / WiFi)")
         return 1
     body = {"off": True} if a.off else {"ssid": a.ssid, "pass": a.password}
     code, r = _client(port, "POST", "/wifi", body)
@@ -878,15 +1033,15 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] in ("status", "wifi", "stop"):
         return cli(argv)
-    ap = argparse.ArgumentParser(description="CYD buddy bridge (USB/BLE/WiFi)")
+    ap = argparse.ArgumentParser(description="CYD buddy bridge (USB/WiFi)")
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--listen", default="127.0.0.1",
                     help="bind address; 0.0.0.0 lets other machines drive the "
                          "buddy through this bridge")
     ap.add_argument("--idle-exit", type=float, default=IDLE_EXIT_S)
     ap.add_argument("--transport", default=None,
-                    help="override buddy.json: auto | usb | ble | wifi")
-    ap.add_argument("--no-ble", action="store_true",
+                    help="override buddy.json: auto | usb | wifi")
+    ap.add_argument("--no-link", action="store_true",
                     help="HTTP surface only, no device link (tests)")
     args = ap.parse_args(argv)
 
@@ -906,11 +1061,12 @@ def main(argv=None):
     Handler.link = link
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    if not args.no_ble:
+    if not args.no_link:
         worker = Worker(link, transport_order(cfg))
         link.worker = worker
         threading.Thread(target=lambda: asyncio.run(worker.run()),
                          daemon=True).start()
+        threading.Thread(target=usage_loop, args=(link,), daemon=True).start()
 
     # Exit when Claude has gone quiet (device-absent costs ~zero while events
     # still flow -- the worker sits dormant, radio silent), or on POST /quit.

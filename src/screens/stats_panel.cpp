@@ -1,9 +1,11 @@
 #include "stats_panel.h"
+#include "layout.h"
 #include "app/ctx.h"
 #include "app/battery.h"
 #include "net/hub.h"
 #include "ui/text.h"
 #include "ui/theme.h"
+#include "version.h"
 
 namespace screens {
 
@@ -11,59 +13,73 @@ void renderStats(bool full) {
   TFT_eSPI &t = ui::tft();
   net::AppState &s = net::hub.state();
   int W = t.width();
+  bool land = ui::landscape();
   if (full) {
-    t.fillScreen(TFT_BLACK);
-    ui::gtext("Stats", W / 2, 16, &FreeSansBold18pt7b, C_CORAL, TFT_BLACK,
-              TC_DATUM);
-    ui::gtext("tap to close", W / 2, 310, &FreeSans9pt7b, C_MUTED, TFT_BLACK,
-              BC_DATUM);
+    t.fillScreen(C_BG);
+    drawHeader("Estatísticas", "");
+    if (land)
+      t.drawFastVLine(W / 2, CONTENT_Y + 2, 150, C_LINE);
+    const GFXfont *hf = land ? &VT20 : &VT25;
+    ui::gtext("toque para fechar", W / 2, ui::capMid(hf, land ? 214 : 311), hf,
+              C_MUTED, C_BG, C_BASELINE);
   }
-  // label left, value right-aligned to the screen edge and clamped so long
-  // values (project / big token counts) can't run off the right side.
-  // dy=19 (was 20, before that 22): now 13 rows + the "tap to close" hint must
-  // share 320px. Looser pitches push the last row's value-clear band into the
-  // hint and eat "to close" -> only "tap" survives. 19 keeps the last row
-  // (Link) at 276. The panel is full: the pairing token lives under Settings.
-  int lx = 18, rx = W - 18, y = 48, dy = 19, vMax = W - 18 - 108;
+  // The label on the left, the value right-aligned to the column edge in the
+  // room the label leaves. Lying down: two columns of 7 rows at a 22 px pitch
+  // (38..192) in VT20 (labels up to 12 letters left, 9 right); standing: one
+  // column of 14 rows at a 19 px pitch (37..303) in VT25.
+  static const int LX[2] = {10, 168}, LR[2] = {152, 310}, LV[2] = {108, 244};
+  static const int PX[2] = {10, 10}, PR[2] = {230, 230}, PV[2] = {104, 104};
+  const int *COL_X = land ? LX : PX, *COL_R = land ? LR : PR, *VAL_X = land ? LV : PV;
+  const GFXfont *f = land ? &VT20 : &VT25;
+  int col = 0, top = CONTENT_Y + (land ? 2 : 1), y = top, dy = land ? 22 : 19;
+  int base = land ? 10 : 13; // capitals are 11 / 14 px: the row's baseline
+  bool first = true;
   char b[24];
   auto row = [&](const char *k, const String &v) {
-    // Sprite-blit the value cell (TOP datum, glyph at y..y+~17) so a live refresh
-    // swaps the number in one pass instead of flashing the cleared band.
-    ui::blitText(104, y - 1, W - 104 - 6, 20, v.c_str(), rx, y,
-                 &FreeSansBold9pt7b, C_TEXT, TFT_BLACK, TR_DATUM, vMax);
-    // Redraw the label AFTER the value: the value cell starts at x=104 and its
-    // sprite blacks out the right edge of longer labels like "All-time tok", so
-    // repaint the label on top to keep its tail (opaque -> in place, no flicker).
-    ui::gtext(k, lx, y, &FreeSans9pt7b, C_MUTED, TFT_BLACK, TL_DATUM);
+    if (land && y > top + 6 * dy) { // next column
+      col = 1;
+      y = top;
+    }
+    // Sprite-blit the value cell so a live refresh swaps the number in one
+    // pass instead of flashing the cleared band; the label goes on after it.
+    // y = the row's capital top
+    int vw = COL_R[col] - VAL_X[col];
+    ui::blitText(VAL_X[col], y - (land ? 2 : 0), vw, land ? 20 : 19, v.c_str(),
+                 COL_R[col], y + base, f, first ? C_CORAL : C_TEXT, C_BG, R_BASELINE,
+                 vw);
+    ui::gtext(k, COL_X[col], y + base, f, C_MUTED, C_BG, L_BASELINE);
+    first = false;
     y += dy;
   };
   ui::fmtTok(s.tokens, b, sizeof(b));
-  row("Today tok", String(b));
+  row("Tokens hoje", String(b));
   ui::fmtTok(s.tokensAll, b, sizeof(b));
-  row("All-time tok", String(b));
+  row("Tokens total", String(b));
   // Rough $ estimate (blended rate; the device only sees totals, so it's a
   // ballpark, hence the "~"). Tune COST_PER_MTOK to your usual model mix.
   const double COST_PER_MTOK = 6.0;
-  snprintf(b, sizeof(b), "~$%.2f", (double)s.tokens / 1e6 * COST_PER_MTOK);
-  row("Cost today", String(b));
-  snprintf(b, sizeof(b), "~$%.2f", (double)s.tokensAll / 1e6 * COST_PER_MTOK);
-  row("Cost all", String(b));
-  row("Tool calls", String(s.tools));
-  row("Sessions", String(s.sessions));
-  row("Turns", String(s.turns));
+  // whole dollars: the column has room for 5 letters
+  snprintf(b, sizeof(b), "~$%.0f", (double)s.tokens / 1e6 * COST_PER_MTOK);
+  row("Custo hoje", String(b));
+  snprintf(b, sizeof(b), "~$%.0f", (double)s.tokensAll / 1e6 * COST_PER_MTOK);
+  row("Custo total", String(b));
+  row("Ações", String(s.tools));
+  row("Sessões", String(s.sessions));
+  row("Turnos", String(s.turns));
   ui::fmtDur(app::ctx.sessionStart ? (millis() - app::ctx.sessionStart) : 0, b,
              sizeof(b));
-  row("Session", String(b));
-  snprintf(b, sizeof(b), "~%d%% / %.1fh", app::battery::percent(),
+  row("Sessão", String(b));
+  snprintf(b, sizeof(b), "~%d%% %.0fh", app::battery::percent(),
            app::battery::hoursLeft(true, app::ctx.brightPct));
-  row("Battery (est)", String(b));
-  row("Project", s.project.length() ? s.project : String("-"));
+  row("Bateria", String(b)); // estimate: the "~" says so
+  row("Projeto", s.project.length() ? s.project : String("-"));
   snprintf(b, sizeof(b), "%lu min", (unsigned long)(millis() / 60000UL));
-  row("Uptime", String(b));
+  row("Ligado há", String(b));
   snprintf(b, sizeof(b), "%u KB", (unsigned)(ESP.getFreeHeap() / 1024));
-  row("Free heap", String(b));
-  // which transport(s) carry the bridge right now: USB / BLE / WiFi (or a mix)
-  row("Link", s.linkUp ? s.links : String("waiting"));
+  row("RAM livre", String(b));
+  // which transport(s) carry the bridge right now: USB / WiFi (or both)
+  row("Conexão", s.linkUp ? s.links : String("sem PC"));
+  row("Versão", String(FW_VERSION));
 }
 
 } // namespace screens

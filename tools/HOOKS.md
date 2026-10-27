@@ -3,8 +3,8 @@
 The buddy is driven entirely by Claude Code **hooks** (no official Hardware
 Buddy feature needed). A tiny helper (`buddy_hook.py`) POSTs hook events to a
 local **bridge** (`buddy_bridge.py`, spawned on demand, exits when Claude goes
-quiet) which relays them to the CYD over **USB, Bluetooth LE or WiFi** —
-whichever link is available ([connection guide](../docs/GUIDE.md#connections-usb-ble-wifi)). By default it is a
+quiet) which relays them to the CYD over **USB or WiFi** —
+whichever link is available ([installation guide](../docs/INSTALACAO.md)). By default it is a
 **passive stats dashboard** — every status hook is async and never affects a
 session. One **optional** hook (`PermissionRequest`, §2.1) is synchronous and
 lets you **approve a tool call by tapping the device** instead of the
@@ -21,8 +21,8 @@ The CYD shows its `token` on the bottom line of long-press → **Settings** (it
 is also printed on the USB serial console at boot as `[hub] token=…`).
 Optional keys:
 
-- `"transport"` — `"auto"` (default: USB, then BLE, then WiFi), `"usb"`,
-  `"ble"`, `"wifi"`, or a list such as `["usb", "wifi"]`.
+- `"transport"` — `"auto"` (default: USB, then WiFi), `"usb"`, `"wifi"`, or
+  a list such as `["usb", "wifi"]`.
 - `"serial"` — a fixed port for the USB link (`"COM7"`, `/dev/ttyUSB0`);
   otherwise CH340 / CP210x / FTDI / Espressif USB ports are probed.
 - `"device"` — the buddy's WiFi address (`"192.168.1.40"` or `host:port`);
@@ -33,7 +33,9 @@ Optional keys:
   e.g. `"192.0.2.10:8787"` (see §4).
 
 PC-side libraries, only for the links you use: `python -m pip install
-pyserial` (USB), `python -m pip install bleak` (BLE). WiFi needs none.
+pyserial` (USB). WiFi needs none. Set `"python"` in `buddy.json` to the
+interpreter that has it (the hook starts the bridge with its `pythonw.exe`, so
+no console window opens).
 
 ## 2. Hooks (`~/.claude/settings.json`)
 
@@ -81,6 +83,27 @@ shows **one prompt at a time**: a second request arriving while one is on
 screen (parallel subagents) gets the normal terminal prompt instead, so a tap
 can only ever answer the prompt you actually saw. Leave this hook out entirely
 to keep the device purely a dashboard.
+
+## 2.2 Optional: answer Claude's questions on the device (`AskUserQuestion`)
+
+When Claude asks a multiple-choice question (`AskUserQuestion`), the device can
+show it with one button per option — tap one and Claude gets that answer
+instead of its terminal picker. Add **one synchronous** `PreToolUse` hook,
+matched to that tool, with the `ask` argument:
+
+```json
+"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python \"<repo>/tools/buddy_hook.py\" ask", "timeout": 600 }] }]
+```
+
+(Add it next to the async `PreToolUse` entry from §2 — keep both.) Questions go
+one at a time; a multi-question prompt steps through each (`1/2`, `2/2`). On a
+`multiSelect` question taps toggle options and **OK** submits. **Terminal**
+hands the question back to Claude's own picker, and so does no tap within
+~2 minutes or an unreachable device — it always fails open. The device fonts
+cover Latin-1, so pt-BR accents show as typed (other characters are folded); a
+long question gets a page of its own in smaller type; the answer Claude
+receives is the original option label. Free-text
+"Other" answers stay in the terminal.
 
 ## 3. What it sends
 
@@ -136,8 +159,8 @@ pushed last.
   shows its normal prompt. It can only *grant* permission you'd otherwise be
   asked for — it never auto-runs a tool Claude wasn't already about to ask
   about.
-- WiFi credentials are only accepted over the **USB** cable (BLE has no
-  encryption here). On WiFi, envelopes and the token cross your LAN as plain
+- WiFi credentials are only accepted over the **USB** cable (the WiFi link
+  itself has no encryption here). On WiFi, envelopes and the token cross your LAN as plain
   TCP (port 8788): fine at home, not on an untrusted network.
 - The helper talks to the bridge directly (no system HTTP proxy involved).
 - The token is a shared secret; treat `buddy.json` as private (it is not part of

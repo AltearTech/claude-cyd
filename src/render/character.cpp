@@ -6,6 +6,7 @@
 #include <esp_random.h>
 #include <map>
 #include <vector>
+#include "ui/theme.h"
 
 namespace render {
 
@@ -17,7 +18,21 @@ Character character;
 #define SWITCH_INTERVAL_MS 6000UL
 #define SWITCH_JITTER_MS 3000UL // 0..3s extra, randomised per clip
 
-// Character region constants come from character.h (render::REG_*).
+// The character region (character.h), set by layoutRegion(); portrait until then.
+int REG_X = 0, REG_Y = 54, REG_W = 240, REG_H = 104;
+// shadow under his soles (~93% of the art's height) and its two half widths
+static int g_shadowY = 98, g_halfA = 46, g_halfB = 54;
+
+void layoutRegion(bool landscape) {
+  if (landscape) { // the left column: 190x140 art -> 130x96
+    REG_X = 4, REG_Y = 54, REG_W = 158, REG_H = 96;
+    g_shadowY = 90, g_halfA = 42, g_halfB = 50;
+  } else { // the whole width: 190x140 art -> 141x104
+    REG_X = 0, REG_Y = 54, REG_W = 240, REG_H = 104;
+    g_shadowY = 98, g_halfA = 46, g_halfB = 54;
+  }
+}
+
 static TFT_eSPI *g_tft = nullptr;
 static TFT_eSprite *g_spr = nullptr; // off-screen double-buffer for the region
 static uint32_t g_loops = 0;         // # of clip switches (sync source)
@@ -56,10 +71,10 @@ static int g_hist[2] = {-1, -1}; // recent clip indices, so a clip can't recur
 static bool g_open = false;
 
 // per-open draw geometry (set after the canvas size is known). The art is
-// scaled to fill BOX_W x BOX_H keeping its aspect -- up OR down; the shipped
+// scaled to fill BOX_W x REG_H keeping its aspect -- up OR down; the shipped
 // pack is 190x140, i.e. 1:1 (tools/art/clawd_gen.py). g_sx256 is
 // that scale x256.
-static const int BOX_W = 190, BOX_H = 140; // fill target inside the region
+static const int BOX_W = 150; // fill target width (the height is REG_H)
 static int g_sx256 = 256, g_offX = 0, g_offY = 0; // scale ×256 (nearest-neighbour)
 static int g_sxBase = 256; // the settled scale for the open clip (pop-in target)
 static int g_frameDelay = 0;
@@ -72,6 +87,33 @@ static uint32_t g_nextFrame = 0;
 // rhythm stays exactly as tuned.
 #define POP_MS 180
 static uint32_t g_popStart = 0;
+
+// ---- scenery behind Clawd: the black page with a two-row pixel shadow under
+// his feet. Built one row at a time (no 50 KB background buffer to spare) and
+// painted wherever a frame shows palette index 0 -- the pack's background
+// colour (tools/art/clawd_gen.py "K"); the art has no transparency. ----
+static uint16_t g_bg[REG_W_MAX];
+static int g_bgY = -1;
+
+static const uint16_t *bgRow(int y) {
+  if (y == g_bgY)
+    return g_bg;
+  g_bgY = y;
+  int half = y == g_shadowY ? g_halfA : (y == g_shadowY + 1 ? g_halfB : 0);
+  for (int x = 0; x < REG_W; x++)
+    g_bg[x] = abs(x - REG_W / 2) < half ? C_LINE : C_BG;
+  return g_bg;
+}
+
+// paint the whole region's scenery onto the canvas (screen or the sprite). A
+// template, not a TFT_eSPI&: pushImage isn't virtual, so through a base
+// reference the sprite would run the SCREEN's pushImage -- which takes the
+// display SPI bus mutex and, with the sprite's transaction flags, never gives
+// it back (the next screen draw then deadlocks loop()).
+template <class Canvas> static void fillScenery(Canvas &c, int ox, int oy) {
+  for (int y = 0; y < REG_H; y++)
+    c.pushImage(ox, oy + y, REG_W, 1, bgRow(y));
+}
 
 // ---- AnimatedGIF file callbacks (LittleFS) ----
 static void *gifOpen(const char *fname, int32_t *pSize) {
@@ -102,10 +144,10 @@ static int32_t gifSeek(GIFFILE *pf, int32_t pos) {
 
 // ---- AnimatedGIF draw callback ----
 // One source scanline, nearest-neighbour scaled by g_sx256/256 (up OR down) to
-// fill the screen, composited into the off-screen buffer. Assumes full-frame /
-// transparent-over-black GIFs (transparent -> black, correct on the black bg).
+// fill the screen, composited into the off-screen buffer. Background pixels
+// (palette index 0, or a transparent index) show the scenery behind Clawd.
 static void gifDraw(GIFDRAW *pDraw) {
-  static uint16_t line[REG_W];
+  static uint16_t line[REG_W_MAX];
   int S = g_sx256;
   uint16_t *pal = pDraw->pPalette;
   uint8_t *s = pDraw->pPixels;
@@ -118,13 +160,6 @@ static void gifDraw(GIFDRAW *pDraw) {
     outW = REG_W;
   if (outW < 1)
     return;
-  for (int ox = 0; ox < outW; ox++) {
-    int sx = (ox << 8) / S;
-    if (sx >= iw)
-      sx = iw - 1;
-    uint8_t c = s[sx];
-    line[ox] = (hasT && c == tr) ? 0x0000 : tintColor(pal[c]);
-  }
   int srcY = pDraw->iY + pDraw->y;
   int oy0 = (srcY * S) >> 8;
   int oy1 = ((srcY + 1) * S) >> 8;
@@ -135,6 +170,17 @@ static void gifDraw(GIFDRAW *pDraw) {
     int yy = g_offY + oy;
     if (yy < REG_Y || yy >= REG_Y + REG_H)
       continue;
+    const uint16_t *bg = bgRow(yy - REG_Y); // scenery differs per output row
+    for (int ox = 0; ox < outW; ox++) {
+      int sx = (ox << 8) / S;
+      if (sx >= iw)
+        sx = iw - 1;
+      uint8_t c = s[sx];
+      int bx = dx - REG_X + ox;
+      line[ox] = (c == 0 || (hasT && c == tr))
+                     ? (bx >= 0 && bx < REG_W ? bg[bx] : C_BG)
+                     : tintColor(pal[c]);
+    }
     if (g_spr)
       g_spr->pushImage(dx - REG_X, yy - REG_Y, outW, 1, line);
     else
@@ -144,7 +190,7 @@ static void gifDraw(GIFDRAW *pDraw) {
 
 void Character::clearArea() {
   if (g_tft)
-    g_tft->fillRect(REG_X, REG_Y, REG_W, REG_H, TFT_BLACK);
+    fillScenery(*g_tft, REG_X, REG_Y);
 }
 
 bool Character::openCurrent() {
@@ -159,7 +205,7 @@ bool Character::openCurrent() {
     int cw = gif.getCanvasWidth(), ch = gif.getCanvasHeight();
     if (cw <= 0) cw = 120;
     if (ch <= 0) ch = 120;
-    int sxx = (BOX_W << 8) / cw, syy = (BOX_H << 8) / ch;
+    int sxx = (BOX_W << 8) / cw, syy = (REG_H << 8) / ch;
     g_sxBase = sxx < syy ? sxx : syy; // fill the box, keep aspect (up or down)
     if (g_sxBase < 16) g_sxBase = 16;
     g_sx256 = g_sxBase; // update() shrinks this while a state-entry pop plays
@@ -167,7 +213,7 @@ bool Character::openCurrent() {
     g_offX = REG_X + (REG_W - outW) / 2;
     g_offY = REG_Y + (REG_H - outH) / 2;
     if (g_spr)
-      g_spr->fillSprite(TFT_BLACK); // new file -> clear buffer (kills residue)
+      fillScenery(*g_spr, 0, 0); // new file -> fresh scenery (kills residue)
     g_nextFrame = 0;
   }
   return g_open;

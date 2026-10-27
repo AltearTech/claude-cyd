@@ -1,5 +1,7 @@
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <LittleFS.h>
+#include "version.h"
 #include "hal/display.h" // pulls in TFT_eSPI (GFX free fonts come with LOAD_GFXFF)
 #include "hal/storage.h"
 #include "hal/touch.h"
@@ -7,7 +9,6 @@
 #include "render/character.h"
 #include "net/hub.h"
 #include "net/usb_link.h"
-#include "net/ble.h"
 #include "net/wifi_link.h"
 #include "app/ctx.h"
 #include "app/activity.h"
@@ -24,7 +25,10 @@
 #include "screens/settings.h"
 #include "screens/ask.h"
 #include "screens/stats_panel.h"
-#include "screens/card_slide.h"
+#include "screens/deck.h"
+#include "screens/usage.h"
+#include "screens/connect.h"
+#include "net/wifi_setup.h"
 
 using namespace app;
 using namespace ui;
@@ -35,11 +39,10 @@ static hal::Storage storage;
 static hal::Touch touch;
 static hal::Led led;
 
-// The three ways a host (the PC bridge) can reach the buddy. All carry the
-// same envelopes through net::hub; the bridge picks one (USB > BLE > WiFi by
-// default). WiFi stays powered down until it's given credentials over USB.
+// The two ways a host (the PC bridge) can reach the buddy. Both carry the
+// same envelopes through net::hub; the bridge picks one (USB > WiFi by
+// default). WiFi stays powered down until it's given credentials.
 static net::UsbTransport usbLink;
-static net::BleTransport bleLink;
 static net::WifiTransport wifiLink(storage);
 
 // transient animation window (triple-tap easter egg)
@@ -83,8 +86,19 @@ static uint32_t lastLoops = 0;
 // settings / stats screens (long-press to open settings)
 static bool settingsOpen = false;
 static bool statsOpen = false;
-static bool askOpen = false;       // on-device "Allow this tool?" prompt
+static bool deckOpen = true;       // agents page (Stream Deck style): the start screen
+static bool deckShown = false;     // false: the deck repaints in full on its next pass
+static int deckPage = 0;
+static bool usageOpen = false;     // plan usage gauges ("Métricas" on the deck)
+static bool usageShown = false;    // false: it repaints in full on its next pass
+static bool usageFromDeck = false; // back goes to the deck (else a project's home)
+static bool askOpen = false;       // on-device "Allow this tool?" / question prompt
 static uint32_t askShownAt = 0;    // for the auto-dismiss timeout
+static bool connOpen = false;      // connection setup: WiFi QR
+static bool connShown = false;     // false: it repaints in full on its next pass
+static bool connAuto = false;      // opened because nobody connected (not a tap)
+static ConnView conn;
+#define ASK_Q_MS 115000UL // a question closes just before the hook's 120 s poll ends
 static uint32_t pressStart = 0;
 static bool longFired = false;
 
@@ -124,6 +138,11 @@ static const char *stateName(uint32_t now) {
     return "dizzy";
   if (!s.linkUp) // no bridge attached = Claude isn't in use -> the buddy naps
     return "sleep";
+  if (const net::Project *p = net::focusProject()) { // a tile's own sessions
+    if (p->working)
+      return p->clip.length() ? p->clip.c_str() : "busy";
+    return p->waiting && !waitAcked ? "attention" : "idle";
+  }
   if (s.running > 0)
     return s.act.length() ? s.act.c_str() : "busy"; // tool-specific clip, else carousel
   if (s.waiting && !waitAcked)
@@ -131,6 +150,111 @@ static const char *stateName(uint32_t now) {
   if (s.total > 0)
     return "idle"; // (acknowledged waits land here too: dark LED, calm home)
   return "sleep";
+}
+
+// whose numbers home shows ("" = every project); the odometers snap, not roll
+static void setFocus(const String &name) {
+  net::hub.state().focus = name;
+  seedStats();
+}
+
+// ---- connection setup (screens/connect.h): WiFi from the phone (or the USB
+//      cable); offered when nobody connects, or from the agents page's
+//      header ----
+static void openConnect(bool automatic) {
+  conn = ConnView();
+  connOpen = true;
+  connAuto = automatic;
+  connShown = false;
+}
+
+static void closeConnect() {
+  if (net::wifisetup::active())
+    net::wifisetup::end();
+  connOpen = false;
+  setFocus("");
+  usageOpen = false;
+  deckOpen = true;
+  deckShown = false; // back on the agents page, painted in full
+}
+
+// the phone's pick goes where the USB "wifi" command goes: stored + joined
+static void onWifiCreds(const char *ssid, const char *pass) {
+  wifiLink.configure(ssid, pass);
+}
+
+static void runConnect(uint32_t now, bool tap, int tx, int ty) {
+  net::AppState &s = net::hub.state();
+  net::wifisetup::loop();
+  ConnStep was = conn.step;
+  bool part = false, bottom = tap && inRect(connBottomBtn, tx, ty);
+  switch (conn.step) {
+  case CONN_CHOOSE:
+    if (connAuto && s.linkUp) { // the PC showed up after all
+      closeConnect();
+      return;
+    }
+    if (tap && inRect(connWifiBtn, tx, ty)) {
+      if (net::wifisetup::begin(onWifiCreds))
+        conn.step = CONN_WIFI_QR;
+    } else if (bottom) {
+      closeConnect();
+      return;
+    }
+    break;
+  case CONN_WIFI_QR:
+    if (net::wifisetup::phoneJoined()) {
+      conn.step = CONN_WIFI_PHONE;
+    } else if (bottom) {
+      net::wifisetup::end();
+      conn.step = CONN_CHOOSE;
+    }
+    break;
+  case CONN_WIFI_PHONE: {
+    static uint32_t shownSig = 0, sentAt = 0;
+    const String &chosen = net::wifisetup::chosen();
+    if (!chosen.length())
+      sentAt = 0;
+    else if (!sentAt)
+      sentAt = now;
+    if (chosen.length() && s.wifi == "up") {
+      conn.step = CONN_DONE;
+      break;
+    }
+    if (sentAt && now - sentAt > 30000)
+      conn.wifiFailed = true; // still not in after 30 s: wrong password?
+    if (bottom) {
+      bool retry = conn.wifiFailed;
+      conn.wifiFailed = false;
+      if (retry && net::wifisetup::begin(onWifiCreds)) {
+        conn.step = CONN_WIFI_QR;
+      } else {
+        net::wifisetup::end();
+        conn.step = CONN_CHOOSE;
+      }
+      break;
+    }
+    uint32_t sig = (net::wifisetup::phoneJoined() ? 1 : 0) |
+                   (chosen.length() ? 2 : 0) | (s.wifi == "up" ? 4 : 0) |
+                   (conn.wifiFailed ? 8 : 0);
+    if (sig != shownSig) {
+      shownSig = sig;
+      part = true;
+    }
+    break;
+  }
+  case CONN_DONE:
+    if (bottom) {
+      closeConnect();
+      return;
+    }
+    break;
+  }
+  bool full = !connShown || conn.step != was;
+  if (full || part) {
+    renderConnect(conn, full);
+    connShown = true;
+  }
 }
 
 static int effectiveBright(); // ambient-light section below
@@ -280,7 +404,8 @@ static void pollBootButton(uint32_t now) {
 static void pollBattery(uint32_t now) {
   battery::setWifi(net::hub.state().wifi != "off"); // joined or still joining
   battery::tick(now, screenOn, effectiveBright());
-  if (screenOn && !settingsOpen && !statsOpen && !askOpen)
+  if (screenOn && !settingsOpen && !statsOpen && !askOpen && !deckOpen &&
+      !usageOpen && !connOpen)
     renderBatteryIfChanged(); // home/needs-you top bar owns the glyph cell
   static uint32_t lastLowSave = 0;
   if (battery::percent() <= 3 && now - lastLowSave > 60000) {
@@ -294,14 +419,19 @@ static void pollBattery(uint32_t now) {
 void setup() {
   // USB is also a host link: a whole ~400 B envelope must fit the RX buffer
   // while the loop is busy (a card slide blocks ~250 ms). Set before begin().
-  Serial.setRxBufferSize(1024);
+  Serial.setRxBufferSize(2048); // room for one 1.5 KB envelope + slack
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n[CYD Buddy] USB / BLE / WiFi + official Clawd character");
+  Serial.println("\n[CYD Buddy] v" FW_VERSION " USB / WiFi + official Clawd character");
 
-  display.begin();
-  ui::begin(display);
+  // the orientation the PC picked ("orient" envelope -> NVS "rot"): 1 lying
+  // down (the default), 0 standing; every layout follows the panel's size
   storage.begin();
+  int rot = storage.getInt("rot", 1) == 0 ? 0 : 1;
+  net::hub.state().rot = rot;
+  display.begin(rot);
+  ui::begin(display);
+  render::layoutRegion(ui::landscape());
   touch.begin(display, storage);
   led.begin();
   pinMode(BTN_PIN, INPUT_PULLUP); // BOOT key doubles as a runtime button
@@ -331,17 +461,16 @@ void setup() {
   seedStats();
 
   // The character's 72 KB sprite is the largest single allocation, so it goes
-  // first; the radios (NimBLE, and WiFi when configured) take their heap after.
+  // first; the WiFi radio (when configured) takes its heap after.
   haveChar = render::character.begin(display, "/clawd");
   Serial.printf("char=%d\n", haveChar);
 
   net::hub.add(&usbLink);
-  net::hub.add(&bleLink);
   net::hub.add(&wifiLink);
   net::hub.setWifiHooks(
       [](const char *ssid, const char *pass) { wifiLink.configure(ssid, pass); },
       [] { wifiLink.off(); });
-  net::hub.begin(); // BLE advertises at once; WiFi joins if it has credentials
+  net::hub.begin(); // WiFi joins if it has credentials
 
   display.tft().fillScreen(TFT_BLACK);
   renderStatic(stateName(millis()));
@@ -352,6 +481,10 @@ void setup() {
 
 void loop() {
   uint32_t now = millis();
+  static uint32_t passAt = 0; // a slow pass is a stretch where taps go unread
+  if (passAt && now - passAt > net::hub.state().loopMax)
+    net::hub.state().loopMax = now - passAt;
+  passAt = now;
   net::hub.loop();
   net::AppState &s = net::hub.state();
   display.tick(now); // step any backlight glide (pre-sleep fade, auto-dim)
@@ -365,14 +498,40 @@ void loop() {
   historyNote(s.date, s.tokens); // per-day ring for the trends card
   historySaveIfChanged(storage, false);
 
+  // ---- the PC picked a screen orientation ("orient"): keep it, say so, and
+  //      restart into it (every layout is chosen at boot) ----
+  if (s.rotReq >= 0) {
+    int r = s.rotReq;
+    s.rotReq = -1;
+    bool change = r != s.rot;
+    storage.putInt("rot", r);
+    s.rot = r;
+    net::hub.sendInfo(nullptr);
+    if (change) {
+      saveStatsIfChanged(storage, true); // the restart is a cold boot
+      historySaveIfChanged(storage, true);
+      delay(300); // let the answer leave
+      ESP.restart();
+    }
+  }
+
   // ---- transient hook effect (attention/celebrate/heart): edge-trigger once
   //      per event; wakes the screen so a "needs you" / "done" isn't missed ----
   static uint32_t lastFxId = 0;
   if (s.fxId != lastFxId) {
     lastFxId = s.fxId;
-    fxState = s.fx;
-    fxUntil = now + (s.fx == "attention" ? 5000UL : 3000UL);
-    forceRedraw = true;
+    bool needsYou = s.fx == "attention" || s.fx == "notification";
+    if (needsYou && !connOpen && (deckOpen || usageOpen || s.focus.length())) {
+      // Claude needs you: to that project's home, where the alert is
+      deckOpen = deckShown = usageOpen = false;
+      setFocus(s.project);
+      lastInteraction = now;
+    }
+    if (!s.focus.length() || s.project == s.focus) { // not another project's
+      fxState = s.fx;
+      fxUntil = now + (s.fx == "attention" ? 5000UL : 3000UL);
+      forceRedraw = true;
+    }
     if (!screenOn && !autoWakeBlocked()) { // DND: react silently, don't wake
       wakeScreen();
       lastInteraction = now;
@@ -389,7 +548,8 @@ void loop() {
     lastAskId = s.askId;
     askOpen = true;
     askShownAt = now;
-    settingsOpen = statsOpen = false;
+    // the deck / usage page come back after it
+    settingsOpen = statsOpen = deckShown = usageShown = connShown = false;
     if (!screenOn)
       wakeScreen();
     lastInteraction = now;
@@ -489,7 +649,7 @@ void loop() {
       bool noEvents = lastEventMs == 0 ? now > AUTO_SLEEP_MS
                                        : now - lastEventMs > AUTO_SLEEP_MS;
       if (noTouch && noEvents)
-        powerOff(display, touch, led, storage, "Auto sleep"); // does not return
+        powerOff(display, touch, led, storage, "Sono automático"); // does not return
       // idle throttle: ~25 Hz is plenty to catch a tap or an incoming event,
       // and runs the (otherwise idle) loop body 4x less often than before
       delay(40);
@@ -513,22 +673,58 @@ void loop() {
     settingsOpen = statsOpen = false;
     forceRedraw = true;
   }
+  // ---- the agents page is the start screen: the all-projects home left
+  //      alone drifts back, a picked project's home stays until its sessions
+  //      leave the list ----
+  if (!deckOpen && !usageOpen && !connOpen && !settingsOpen && !statsOpen &&
+      !askOpen && !t &&
+      (s.focus.length() ? !net::focusProject()
+                        : now - lastInteraction > SCREEN_OFF_MS)) {
+    setFocus("");
+    deckOpen = true;
+  }
 
   // ---- on-device tool approval: tap Allow/Deny for the one pending call;
   //      no tap in time -> the blocking hook times out -> normal prompt ----
   if (askOpen) {
-    if (tap && inRect(approveBtn, tx, ty)) {
-      s.decision = "allow";
+    auto decide = [&](const char *d) {
+      s.decision = d;
       s.decidedId = s.askId;
       askOpen = false;
       forceRedraw = true;
       lastInteraction = now;
+    };
+    if (s.askQ.length()) {
+      // AskUserQuestion: a tap picks (or, multiSelect, toggles) an option;
+      // Terminal hands the question back to Claude's own picker. A long
+      // question's own page takes its taps first.
+      if (tap && askPageTap(tx, ty)) {
+        tap = false;
+        lastInteraction = now;
+      }
+      int hit = -1;
+      for (int i = 0; tap && i < s.askOptN; i++)
+        if (inRect(optBtns[i], tx, ty))
+          hit = i;
+      if (hit >= 0 && !s.askMulti) {
+        s.pick = 1 << hit;
+        decide("answer");
+      } else if (hit >= 0) {
+        s.pick ^= 1 << hit;
+        lastInteraction = now;
+        renderAsk();
+      } else if (tap && s.askMulti && s.pick && inRect(okBtn, tx, ty)) {
+        decide("answer");
+      } else if (tap && inRect(termBtn, tx, ty)) {
+        decide("deny");
+      } else if (now - askShownAt > ASK_Q_MS) {
+        askOpen = false;
+        forceRedraw = true;
+      }
+    } else if (tap && inRect(approveBtn, tx, ty)) {
+      decide("allow");
     } else if (tap && inRect(denyBtn, tx, ty)) {
-      s.decision = "deny";
-      s.decidedId = s.askId;
-      askOpen = false;
-      forceRedraw = true;
-      lastInteraction = now;
+      decide("deny");
     } else if (now - askShownAt > 24000) {
       // close just BEFORE the hook stops polling (~26s) so a late tap can't land
       // on a prompt the hook has already abandoned; it then falls back cleanly.
@@ -577,10 +773,30 @@ void loop() {
     return;
   }
 
-  // ---- long-press (hold) opens Settings ----
+  // ---- nobody connected in the first 30 s after boot: offer Bluetooth / WiFi
+  //      (once; later the agents page's header opens it) ----
+  static bool everLinked = false, offered = false;
+  everLinked |= s.linkUp;
+  if (!everLinked && !offered && now > 30000 && !connOpen) {
+    offered = true;
+    openConnect(true);
+  }
+  if (connOpen) {
+    runConnect(now, tap, tx, ty);
+    if (tap)
+      lastInteraction = now;
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
+  // ---- long-press (hold) opens Settings, from the agents and usage pages too
+  //      (their blocks below return early). The release then lands in
+  //      Settings, so it can't also pick a tile or count as a swipe. ----
   if (t && !longFired && now - pressStart > LONG_PRESS_MS) {
     longFired = true;
     settingsOpen = true;
+    deckShown = usageShown = false; // repainted in full when Settings closes
     lastInteraction = now;
     wasTouched = t;
     renderSettings();
@@ -588,37 +804,147 @@ void loop() {
     return;
   }
 
-  // ---- release gestures on the home screen: a mostly-horizontal swipe pages
-  //      the bottom card (stats <-> trends); a still tap on Clawd is a pet ----
+  // ---- agents page (Stream Deck style): a tile opens home for that project
+  //      alone; "Métricas" or a leftward swipe opens the plan usage gauges;
+  //      "Próxima" or a rightward swipe turns the page. Repaints only the
+  //      tiles when the project list changes. ----
+  if (deckOpen) {
+    static uint32_t shownProj = 0;
+    static bool shownLink = false;
+    int pages = deckPages();
+    if (deckPage >= pages)
+      deckPage = 0;
+    if (!deckShown) {
+      deckShown = true;
+      renderDeck(deckPage, true);
+      shownProj = s.projSeq;
+      shownLink = s.linkUp;
+    }
+    if (tap && ty < HEAD_H) { // the header ("sem PC" when alone): connect
+      openConnect(false);
+      lastInteraction = now;
+      wasTouched = t;
+      delay(5);
+      return;
+    }
+    bool closeDeck = false, turn = false;
+    int picked = -1;
+    if (tap && inRect(deckHomeBtn, tx, ty))
+      closeDeck = true;
+    else if (tap && pages > 1 && inRect(deckNextBtn, tx, ty))
+      turn = true;
+    else if (!t && wasTouched) { // release: swipe, or a still tap on a tile?
+      int dx = heldX - pressX, dy = heldY - pressY;
+      if (abs(dx) >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
+          now - pressStart < SWIPE_MAX_MS) {
+        if (dx < 0)
+          closeDeck = true;
+        else if (pages > 1)
+          turn = true;
+      } else if (abs(dx) < 20 && abs(dy) < 20) { // resistive taps drift a bit
+        picked = deckTileAt(deckPage, pressX, pressY);
+      }
+    }
+    if (tap)
+      lastInteraction = now;
+    if (picked >= 0) {
+      setFocus(s.proj[picked].name);
+      // the PC brings that project's session to the front in the Claude app
+      JsonDocument d;
+      d["t"] = "open";
+      d["p"] = s.proj[picked].name;
+      char j[96];
+      serializeJson(d, j, sizeof(j));
+      net::hub.broadcast(j);
+      deckOpen = deckShown = false;
+      forceRedraw = true; // home repaints itself below on the next pass
+    } else if (closeDeck) {
+      deckOpen = deckShown = usageShown = false;
+      usageOpen = usageFromDeck = true; // painted in full on the next pass
+    } else if (turn) {
+      deckPage = (deckPage + 1) % pages;
+      renderDeck(deckPage, true);
+      shownProj = s.projSeq;
+    } else if (s.projSeq != shownProj || s.linkUp != shownLink) {
+      shownProj = s.projSeq;
+      shownLink = s.linkUp; // the header's "sem PC" comes and goes
+      renderDeck(deckPage, false);
+    }
+    if (deckOpen)
+      animateDeck(deckPage, now); // working tiles: Clawd hops, the bar sweeps
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
+  // ---- plan usage page: "< Voltar" or a rightward swipe goes back where it
+  //      came from (the deck, or a project's trends card). Repaints on new
+  //      numbers, and every 30 s for the countdowns. ----
+  if (usageOpen) {
+    static uint32_t shownSeq = 0, painted = 0;
+    bool back = tap && inRect(usageBackBtn, tx, ty);
+    if (!t && wasTouched) {
+      int dx = heldX - pressX, dy = heldY - pressY;
+      back |= dx >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
+              now - pressStart < SWIPE_MAX_MS;
+    }
+    if (tap)
+      lastInteraction = now;
+    if (back) {
+      usageOpen = false;
+      if (usageFromDeck)
+        deckOpen = true; // deckShown is false: repainted in full
+      else
+        forceRedraw = true;
+    } else if (!usageShown || s.usageSeq != shownSeq || now - painted > 30000) {
+      renderUsage(!usageShown);
+      usageShown = true;
+      shownSeq = s.usageSeq;
+      painted = now;
+    }
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
+  // ---- release gestures on the home screen: a mostly-horizontal swipe goes
+  //      back to the agents page (finger right) or on to the plan usage page
+  //      (finger left); a still tap on Clawd is a pet ----
   if (!t && wasTouched && !longFired && pressOnHome) {
     int dx = heldX - pressX, dy = heldY - pressY;
     if (abs(dx) >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
         now - pressStart < SWIPE_MAX_MS) {
-      // pages sit side by side (0 stats, 1 trends): a leftward finger travels
-      // to the page on the right; the wrong direction rubber-bands instead of
-      // toggling (docs/card-slide-spec.md). The needs-you screen has no card,
-      // so swipes are ignored there. No forceRedraw afterwards -- the slide's
-      // last frame IS the settled page; a full repaint would only flash.
-      const char *gst = stateName(now);
-      bool cardless =
-          !strcmp(gst, "attention") || !strcmp(gst, "notification");
-      if (!cardless) {
-        int target = card() + (dx < 0 ? 1 : -1);
-        if (target >= 0 && target <= 1)
-          slideCard(target, gst);
-        else
-          bounceCard(dx > 0 ? 1 : -1, gst);
+      if (dx > 0) {
+        setFocus("");
+        deckOpen = true; // painted in full on the next pass
+        deckPage = 0;
+      } else {
+        usageOpen = true;
+        usageShown = usageFromDeck = false;
       }
       tapCount = 0; // the swipe's touch-down shouldn't count toward dizzy
       lastInteraction = now;
     } else if (abs(dx) < 12 && abs(dy) < 12 && !timeBefore(now, dizzyUntil) &&
                pressY >= render::REG_Y &&
-               pressY < render::REG_Y + render::REG_H) {
+               pressY < render::REG_Y + render::REG_H &&
+               pressX >= render::REG_X && pressX < render::REG_X + render::REG_W) {
       // petting Clawd: a clean tap on the character answers with a brief heart
       // (a triple-tap's dizzy outranks it; skipped while dizzy is playing)
       fxState = "heart";
       fxUntil = now + 1800;
     }
+  }
+
+  // ---- the top bar (and the state label over Clawd) goes back to the
+  //      agents page ----
+  if (tap && (ty < HEAD_H ||
+              (ty < render::REG_Y && tx < render::REG_X + render::REG_W))) {
+    setFocus("");
+    deckOpen = true;
+    lastInteraction = now;
+    wasTouched = t;
+    delay(5);
+    return;
   }
 
   // ---- "Got it": tap the pill on the needs-you screen to acknowledge this
@@ -650,38 +976,9 @@ void loop() {
 
   const char *st = stateName(now);
 
-  // ---- auto screen-off; PWM-dim for a few seconds first. Working sessions
-  //      sleep too, just on a longer leash (BUSY_OFF_MS): a marathon turn
-  //      shouldn't keep the backlight burning the battery. Fresh work, nudges
-  //      and fx still wake the screen, so nothing important goes unseen. ----
-  bool quiet = !timeBefore(now, dizzyUntil) && !timeBefore(now, fxUntil);
-  uint32_t offAfter = s.running > 0 ? BUSY_OFF_MS : SCREEN_OFF_MS;
-  uint32_t idleFor = now - lastInteraction;
-  if (screenOn && quiet && idleFor > offAfter) {
-    screenOn = false;
-    dimmed = false;
-    setCard(0); // wake back up on the familiar stats page
-    saveStatsIfChanged(storage, true); // checkpoint before going dark (likely unplug point)
-    historySaveIfChanged(storage, true);
-    display.backlight(false);
-    led.off();
-    // a contact still open at time-out (a resting finger/object) would keep
-    // the looser hold floor; waking the dark screen should need a real press
-    touch.resetContact();
-    setCpuFrequencyMhz(80); // BLE stays connectable, and 80 MHz is the
-                            // radio-safe floor -> lower idle draw, screen off
-  } else if (screenOn) {
-    // pre-sleep fade: ease the backlight down in the last PRESLEEP_MS so the
-    // cut-off isn't an abrupt blackout (also a subtle "about to sleep" cue).
-    bool wantDim = quiet && idleFor > (offAfter - PRESLEEP_MS);
-    if (wantDim && !dimmed) {
-      dimmed = true;
-      display.glideTo(20); // ease down instead of snapping
-    } else if (!wantDim && dimmed) {
-      dimmed = false;
-      display.glideTo(effectiveBright());
-    }
-  }
+  // The screen stays on: this build is a USB-powered desk dashboard, so the
+  // auto screen-off (and the pre-sleep dim + auto deep sleep it led to) is gone.
+  // Settings -> Power off still turns it off by hand.
   if (!screenOn) {
     delay(8);
     return;
@@ -724,11 +1021,19 @@ void loop() {
   if (haveChar)
     render::character.update();
 
-  // ---- session-intensity tier -> clip speed/tint + top-bar pips ----
+  // ---- sessions / subagents line: repaint only when the queue or the project
+  //      list (a picked project's counts) moved ----
+  static uint32_t lastQueueSeq = 0, lastProjSeq = 0;
+  if (s.queueSeq != lastQueueSeq || s.projSeq != lastProjSeq) {
+    lastQueueSeq = s.queueSeq;
+    lastProjSeq = s.projSeq;
+    renderQueue();
+  }
+
+  // ---- session-intensity tier -> clip speed/tint ----
   int tier = isWork(st) ? intensityTier(s.burst, s.agents) : 0;
   if (tier != ctx.intensity) {
     ctx.intensity = tier;
-    renderIntensity();
     if (haveChar) {
       render::character.setSpeed(tier >= 2 ? 122 : (tier == 1 ? 110 : 100));
       render::character.setTint(tier >= 2 ? 2 : 1);

@@ -195,13 +195,16 @@ class TestTodayStats(_TmpDir):
 
 
 class _Worker:
+    def __init__(self):
+        self.sent = []
+
     async def send_ask(self, envelope):
-        pass
+        self.sent.append(json.loads(envelope))
 
 
 class TestHookToBridge(_TmpDir):
     """main() / _ask_decision() through the socket client into the real
-    bridge Handler (BLE side faked)."""
+    bridge Handler (device side faked)."""
 
     def setUp(self):
         super().setUp()
@@ -214,7 +217,8 @@ class TestHookToBridge(_TmpDir):
         self.addCleanup(self.httpd.shutdown)
         for name, val in (("CFG", self.path("buddy.json")),
                           ("TOK_STATE", self.path("tokens.json")),
-                          ("RT_STATE", self.path("rt.json"))):
+                          ("RT_STATE", self.path("rt.json")),
+                          ("Q_STATE", self.path("queue.json"))):
             p = mock.patch.object(bh, name, val)
             p.start()
             self.addCleanup(p.stop)
@@ -282,6 +286,173 @@ class TestHookToBridge(_TmpDir):
     def test_ask_fails_open_when_device_away(self):
         self.assertEqual(bh._ask_decision(self.host, "t", "Bash", False, 5), "")
 
+    def _answer_later(self, decision, pick=0, delay=0.3):
+        msg = {"askId": 1, "decision": decision, "pick": pick}
+        threading.Timer(delay, self.link.decisions.set_from_notify,
+                        [json.dumps(msg).encode()]).start()
+
+    QS = [{"question": "Qual é a opção?", "header": "Decisão",
+           "options": [{"label": "Sim"}, {"label": "Não"}, {"label": "Talvez"}]}]
+
+    def test_screen_text_keeps_latin1_and_folds_the_rest(self):
+        self.assertEqual(bh._screen_text("  Qual é   a opção? ✓ ", 150), "Qual é a opção?")
+        self.assertEqual(bh._screen_text("Erdős – ok", 150), "Erdos ok")  # ő folds, – drops
+        self.assertEqual(bh._screen_text(None, 10), "")
+        self.assertEqual(len(bh._screen_text("x" * 99, 40)), 40)
+
+    def test_long_accented_question_fits_the_envelope(self):
+        self._connect()
+        self._answer_later("answer", pick=1)
+        qs = [{"question": "ção " * 150, "options": [{"label": "é" * 40}] * 4}]
+        self.assertIsNotNone(bh._answer_questions(self.host, "t", qs, False, 5))
+        d = self.link.worker.sent[0]["d"]
+        self.assertLessEqual(len(json.dumps(d)), bh.PAYLOAD_MAX)
+        self.assertGreater(len(d["q"]), 150)  # long questions now go (mostly) whole
+
+    def test_question_roundtrip_maps_pick_to_original_label(self):
+        self._connect()
+        self._answer_later("answer", pick=2)  # bit 1 -> second option
+        self.assertEqual(bh._answer_questions(self.host, "t", self.QS, False, 5),
+                         {"Qual é a opção?": "Não"})
+        d = self.link.worker.sent[0]["d"]
+        self.assertEqual((d["q"], d["h"], d["o"], d["m"]),
+                         ("Qual é a opção?", "Decisão", ["Sim", "Não", "Talvez"],
+                          False))
+
+    def test_multiselect_joins_labels(self):
+        self._connect()
+        self._answer_later("answer", pick=5)  # options 0 and 2
+        qs = [dict(self.QS[0], multiSelect=True)]
+        self.assertEqual(bh._answer_questions(self.host, "t", qs, False, 5),
+                         {"Qual é a opção?": "Sim, Talvez"})
+
+    def test_step_survives_a_long_header(self):
+        self._connect()
+        self._answer_later("deny")  # first question only
+        qs = [dict(self.QS[0], header="Métricas de uso")] * 2
+        self.assertIsNone(bh._answer_questions(self.host, "t", qs, False, 5))
+        self.assertEqual(self.link.worker.sent[0]["d"]["h"], "Métric 1/2")
+
+    def test_terminal_tap_falls_open(self):
+        self._connect()
+        self._answer_later("deny")
+        self.assertIsNone(bh._answer_questions(self.host, "t", self.QS, False, 5))
+
+    def test_ask_mode_prints_updated_input(self):
+        self._cfg()
+        self._connect()
+        self._answer_later("answer", pick=1)
+        evt = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+               "tool_input": {"questions": self.QS}}
+        out = io.StringIO()
+        with mock.patch.object(bh.sys, "argv", ["buddy_hook.py", "ask"]), \
+                mock.patch.object(bh.sys, "stdout", out):
+            self.assertEqual(self._run(evt), 0)
+        h = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual((h["hookEventName"], h["permissionDecision"]),
+                         ("PreToolUse", "allow"))
+        self.assertEqual(h["updatedInput"], {"questions": self.QS,
+                                             "answers": {"Qual é a opção?": "Sim"}})
+        self.assertEqual(self.link.worker.sent[0]["d"]["p"], bh._project({"cwd": os.getcwd()}))
+        self.assertIsNone(self.link.slot.take())  # ask mode sends no status event
+
+    def test_ask_mode_ignores_other_tools(self):
+        self._cfg()
+        out = io.StringIO()
+        with mock.patch.object(bh.sys, "argv", ["buddy_hook.py", "ask"]), \
+                mock.patch.object(bh.sys, "stdout", out):
+            self._run({"hook_event_name": "PreToolUse", "tool_name": "Bash"})
+        self.assertEqual(out.getvalue(), "")
+
+    def _queue_after(self, *events):
+        self._cfg()
+        for e in events:
+            self._run(dict({"cwd": self.dir}, **e))
+        return json.loads(self.link.slot.take())["d"]["q"]
+
+    def test_queue_lists_sessions_and_their_subagents(self):
+        proj = os.path.basename(self.dir)[:24]
+        q = self._queue_after(
+            {"hook_event_name": "UserPromptSubmit", "session_id": "s1"},
+            {"hook_event_name": "Stop", "session_id": "s2"},
+            {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Agent",
+             "tool_use_id": "t1", "tool_input": {"description": "Revisar fontes"}})
+        self.assertEqual(q, ["s|%s · delegando" % proj, "a|Revisar fontes",
+                             "i|%s · sua vez" % proj])
+
+    def test_queue_keeps_the_whole_session_id_for_the_bridge(self):
+        sid = "5c48ec19-a486-4e4a-8ba2-166dd12fb458"
+        self._queue_after({"hook_event_name": "Stop", "session_id": sid})
+        with open(bh.Q_STATE, "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["sessions"][sid[:12]]["id"], sid)
+
+    def test_subagent_leaves_on_post_tool_use_and_session_on_end(self):
+        q = self._queue_after(
+            {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Agent",
+             "tool_use_id": "t1", "tool_input": {"subagent_type": "Explore"}},
+            {"hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Agent",
+             "tool_use_id": "t1"},
+            {"hook_event_name": "SessionStart", "session_id": "s2"},
+            {"hook_event_name": "SessionEnd", "session_id": "s2"})
+        self.assertEqual(len(q), 1)
+        self.assertTrue(q[0].startswith("s|") and q[0].endswith("delegando"), q)
+
+    def test_projects_consolidate_sessions_per_project(self):
+        proj = os.path.basename(self.dir)[:24]
+        self._cfg()
+        other = os.path.join(self.dir, "outro")
+        for e in ({"hook_event_name": "UserPromptSubmit", "session_id": "s1", "cwd": self.dir},
+                  {"hook_event_name": "Stop", "session_id": "s2", "cwd": self.dir},
+                  {"hook_event_name": "SessionStart", "session_id": "s3", "cwd": other},
+                  {"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": self.dir,
+                   "tool_name": "Agent", "tool_use_id": "t1", "tool_input": {}}):
+            self._run(e)
+        pj = json.loads(self.link.slot.take())["d"]["pj"]
+        self.assertEqual([p[:5] for p in pj],
+                         [[proj, 2, 1, 1, "delegando"], ["outro", 1, 0, 0, "ocioso"]])
+        # the clip of the working session; s2 waits but s1 runs -> not waiting
+        self.assertEqual([p[9:11] for p in pj], [["juggling", 0], ["", 0]])
+
+    def test_project_waiting_for_you_comes_first(self):
+        self._cfg()
+        for sid, cwd, evt in (("s1", os.path.join(self.dir, "espera"), "Stop"),
+                              ("s2", os.path.join(self.dir, "ativo"), "UserPromptSubmit")):
+            self._run({"hook_event_name": evt, "session_id": sid, "cwd": cwd})
+        pj = json.loads(self.link.slot.take())["d"]["pj"]
+        self.assertEqual([(p[0], p[4], p[10]) for p in pj],
+                         [("espera", "sua vez", 1), ("ativo", "pensando", 0)])
+
+    def test_project_numbers_come_from_its_own_sessions(self):
+        self._cfg()
+        with mock.patch.object(bh, "_today_stats", side_effect=lambda d: {
+                "tokens": 30, "tokensAll": 90, "tools": 3, "turns": 6, "sessions": 2,
+                "per": {"s1": [10, 40, 1, 2], "s2": [20, 50, 2, 4]}}):
+            for sid, cwd in (("s1", self.dir), ("s2", os.path.join(self.dir, "b"))):
+                self._run({"hook_event_name": "Stop", "session_id": sid, "cwd": cwd})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertEqual({p[0]: p[5:9] for p in d["pj"]},
+                         {os.path.basename(self.dir)[:24]: [10, 40, 1, 2], "b": [20, 50, 2, 4]})
+        self.assertNotIn("per", d)
+        self.assertEqual([p[10] for p in d["pj"]], [1, 1])  # both handed the turn back
+
+    def test_many_projects_stay_inside_the_envelope(self):
+        self._cfg()
+        for i in range(30):
+            self._run({"hook_event_name": "UserPromptSubmit", "session_id": "s%d" % i,
+                       "cwd": os.path.join(self.dir, "projeto-com-nome-longo-%02d" % i)})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertLessEqual(len(d["pj"]), 12)
+        self.assertLessEqual(len(json.dumps(d)), bh.PAYLOAD_MAX)
+
+    def test_stale_sessions_expire(self):
+        with open(bh.Q_STATE, "w", encoding="utf-8") as f:
+            json.dump({"sessions": {"old": {"p": "x", "a": "lendo", "run": True,
+                                            "t": time.time() - bh.QUEUE_IDLE_S - 1}},
+                       "agents": {}}, f)
+        q = self._queue_after({"hook_event_name": "Stop", "session_id": "new"})
+        self.assertEqual(len(q), 1)
+        self.assertFalse(any("x ·" in line for line in q))
+
     def test_refused_spawns_bridge_then_fails_open(self):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
@@ -294,6 +465,27 @@ class TestHookToBridge(_TmpDir):
             with self.assertRaises(ConnectionRefusedError):
                 bh._post_event(dead, "t", {}, True)
         self.assertEqual(len(spawned), 2)
+
+    def test_bridge_runs_on_the_configured_python(self):
+        exe = os.path.join(self.dir, "python-com-bleak.exe")
+        open(exe, "w").close()
+        with open(bh.CFG, "w", encoding="utf-8") as f:
+            json.dump({"token": "t", "python": exe}, f)
+        self.assertEqual(bh._bridge_python(), exe)
+        with open(bh.CFG, "w", encoding="utf-8") as f:  # gone / not a file
+            json.dump({"token": "t", "python": exe + ".nao"}, f)
+        self.assertEqual(bh._bridge_python(), bh._windowless(bh.sys.executable))
+
+    def test_console_python_swaps_for_its_windowless_twin(self):
+        exe = os.path.join(self.dir, "python.exe")
+        open(exe, "w").close()
+        self.assertEqual(bh._windowless(exe), exe)  # no pythonw.exe beside it
+        w = os.path.join(self.dir, "pythonw.exe")
+        open(w, "w").close()
+        self.assertEqual(bh._windowless(exe), w)
+        with open(bh.CFG, "w", encoding="utf-8") as f:
+            json.dump({"token": "t", "python": exe}, f)
+        self.assertEqual(bh._bridge_python(), w)
 
 
 if __name__ == "__main__":

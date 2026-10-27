@@ -19,7 +19,9 @@
 #define T_MISO 39
 #define T_IRQ 36 // PENIRQ: used only as the deep-sleep wake pin (app/power)
 
-#define CAL_MAGIC 0x43594431UL // "CYD1"
+// a saved calibration holds for the orientation it was made in only
+#define CAL_MAGIC_PORTRAIT 0x43594431UL  // "CYD1"
+#define CAL_MAGIC_LANDSCAPE 0x43594432UL // "CYD2"
 #define CAL_MARGIN 24          // screen inset of calibration targets
 
 // Pressure metric: z = z1 + 4095 - z2 (bigger = firmer); untouched reads ~0.
@@ -114,20 +116,24 @@ void Touch::begin(Display &disp, Storage &storage) {
   touchSPI.begin(T_CLK, T_MISO, T_MOSI, T_CS);
   zQuick(); // one throwaway transaction leaves the chip powered down, PENIRQ armed
   // Fixed factory calibration for this CYD unit (auto; no manual step / button).
-  // Measured once via 3-point calibration; resistive panels are uniform enough
-  // that these constants work out of the box.
-  cal_.xUsesRawX = 1;
-  cal_.yUsesRawX = 0;
-  cal_.xLo = 1837;
-  cal_.xHi = 3559;
-  cal_.yLo = 1590;
-  cal_.yHi = 3477;
-  cal_.magic = CAL_MAGIC;
+  // Measured once via 3-point calibration in portrait (x from raw-X 1837..3559,
+  // y from raw-Y 1590..3477); resistive panels are uniform enough that these
+  // constants work out of the box. The display's rotation 1 puts landscape
+  // x = portrait y and landscape y = 239 - portrait x, so lying down x reads
+  // raw-Y and y reads raw-X backwards.
+  bool land = w_ > h_;
+  cal_.xUsesRawX = land ? 0 : 1;
+  cal_.yUsesRawX = land ? 1 : 0;
+  cal_.xLo = land ? 1590 : 1837;
+  cal_.xHi = land ? 3477 : 3559;
+  cal_.yLo = land ? 3559 : 1590;
+  cal_.yHi = land ? 1837 : 3477;
+  cal_.magic = land ? CAL_MAGIC_LANDSCAPE : CAL_MAGIC_PORTRAIT;
   calibrated_ = true;
   // A user recalibration (Settings -> Recalibrate, with visible targets) is
-  // saved to NVS and overrides these defaults.
+  // saved to NVS and overrides these defaults in the orientation it was made in.
   TouchCal c{};
-  if (store_->getBytes("touchcal", &c, sizeof(c)) && c.magic == CAL_MAGIC)
+  if (store_->getBytes("touchcal", &c, sizeof(c)) && c.magic == cal_.magic)
     cal_ = c;
 }
 
@@ -238,8 +244,8 @@ void Touch::calibrate(Display &disp) {
     t.fillScreen(TFT_BLACK);
     t.setTextColor(TFT_WHITE, TFT_BLACK);
     t.setTextDatum(MC_DATUM);
-    t.drawString("Calibrate touch", w_ / 2, h_ / 2 - 10, 4);
-    t.drawString("tap the yellow dot", w_ / 2, h_ / 2 + 16, 2);
+    t.drawString("Calibrar toque", w_ / 2, h_ / 2 - 10, 4);
+    t.drawString("toque no ponto amarelo", w_ / 2, h_ / 2 + 16, 2);
     int cx = targets[i].sx, cy = targets[i].sy;
     t.drawLine(cx - 12, cy, cx + 12, cy, TFT_RED);
     t.drawLine(cx, cy - 12, cx, cy + 12, TFT_RED);
@@ -266,7 +272,7 @@ void Touch::calibrate(Display &disp) {
     calibrated_ = false;
     return;
   }
-  cal_.magic = CAL_MAGIC;
+  cal_.magic = w_ > h_ ? CAL_MAGIC_LANDSCAPE : CAL_MAGIC_PORTRAIT;
   store_->putBytes("touchcal", &cal_, sizeof(cal_));
   calibrated_ = true;
 }

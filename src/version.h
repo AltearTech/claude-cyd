@@ -1,0 +1,7 @@
+#pragma once
+// The firmware's version, sent in every "info" message and shown in
+// Estatísticas. The PC companion (tools/buddy_tray.py) compares it with the
+// images it carries (buddy_firmware/manifest.json, written from this line by
+// the PC installer) and offers to update an older board. Bump it with every
+// release that boards should get.
+#define FW_VERSION "1.1.0" // 1.1.0: lying down or standing, picked by the PC

@@ -31,6 +31,40 @@ class TestEnvelope(unittest.TestCase):
         self.assertEqual(o["d"], {"tool": "Bash"})
 
 
+class TestUsage(unittest.TestCase):
+    def test_body_from_get_usage(self):
+        rl = {"five_hour": {"utilization": 23.7, "resets_at": "1970-01-01T01:00:00Z"},
+              "seven_day": {"utilization": 141, "resets_at": 1000 + 3 * 86400},
+              "seven_day_sonnet": {"utilization": 5, "resets_at": None},
+              "model_scoped": [{"display_name": "Sonnet", "utilization": 9, "resets_at": None},
+                               {"display_name": "Fable", "utilization": 40.2,
+                                "resets_at": "1970-01-01T00:16:40+00:00"}]}
+        self.assertEqual(bb.usage_body(rl, now=1000),
+                         {"s": [23, 2600], "w": [100, 3 * 86400], "f": [40, 0]})
+
+    def test_missing_windows_are_left_out(self):
+        rl = {"five_hour": {"utilization": None}, "seven_day": {"utilization": 12}}
+        self.assertEqual(bb.usage_body(rl, now=0), {"w": [12, -1]})
+
+    def test_loop_keeps_the_last_answer_and_sends_it(self):
+        link = bb.Link({"token": "t"})
+        sent = []
+
+        class W:
+            async def send_ask(self, env):
+                sent.append(json.loads(env))
+                link.quit = True  # one round is enough
+
+        loop = asyncio.new_event_loop()
+        threading.Thread(target=loop.run_forever, daemon=True).start()
+        link.worker, link.loop, link.connected = W(), loop, True
+        try:
+            bb.usage_loop(link, fetch=lambda: {"seven_day": {"utilization": 7}}, tick=0)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+        self.assertEqual(sent, [{"k": "usage", "tok": "t", "d": {"w": [7, -1]}}])
+
+
 class TestLatestSlot(unittest.TestCase):
     def test_take_empty_is_none(self):
         self.assertIsNone(bb.LatestSlot().take())
@@ -65,6 +99,13 @@ class TestDecisionStore(unittest.TestCase):
         d.set_from_notify(b'{"decision":"maybe"}')  # not allow/deny
         self.assertEqual(d.get(), "")
 
+    def test_answer_keeps_pick_until_cleared(self):
+        d = bb.DecisionStore()
+        d.set_from_notify(b'{"askId":4,"decision":"answer","pick":5}')
+        self.assertEqual((d.get(), d.pick()), ("answer", 5))
+        d.clear()
+        self.assertEqual((d.get(), d.pick()), ("", 0))
+
 
 class TestAskGate(unittest.TestCase):
     def setUp(self):
@@ -87,6 +128,13 @@ class TestAskGate(unittest.TestCase):
         self.t += 0.2
         self.assertTrue(self.g.try_begin())
 
+    def test_question_holds_the_gate_longer(self):
+        self.assertTrue(self.g.try_begin(hold_s=125))
+        self.t += 60  # past a tool prompt's 30 s, still inside the question's
+        self.assertFalse(self.g.try_begin())
+        self.t += 66
+        self.assertTrue(self.g.try_begin())
+
 
 class _FakeWorker:
     def __init__(self):
@@ -98,7 +146,7 @@ class _FakeWorker:
 
 class TestAskHttp(unittest.TestCase):
     """The /ask + /decision flow through the real Handler on a loopback
-    port, with a fake worker standing in for the BLE side."""
+    port, with a fake worker standing in for the device side."""
 
     def setUp(self):
         self.link = bb.Link()
@@ -146,11 +194,30 @@ class TestAskHttp(unittest.TestCase):
         self.assertEqual(self._req("GET", "/decision"),
                          (200, {"decision": ""}))
 
+    def test_question_answer_carries_pick(self):
+        self._connect()
+        q = {"q": "Which?", "o": ["A", "B"], "m": False}
+        self.assertEqual(self._req("POST", "/ask", q)[0], 200)
+        self.assertEqual(json.loads(self.link.worker.sent[0])["d"], q)
+        self.link.decisions.set_from_notify(
+            b'{"askId":1,"decision":"answer","pick":2}')
+        self.assertEqual(self._req("GET", "/decision"),
+                         (200, {"decision": "answer", "pick": 2}))
+
     def test_pending_poll_keeps_gate_closed(self):
         self._connect()
         self._req("POST", "/ask", {"tool": "A"})
         self.assertEqual(self._req("GET", "/decision"), (200, {"decision": ""}))
         self.assertEqual(self._req("POST", "/ask", {"tool": "B"})[0], 409)
+
+    def test_orientation_goes_to_the_device(self):
+        self.assertEqual(self._req("POST", "/orient", {"rot": 0})[0], 502)  # no device
+        self._connect()
+        for bad in (2, True, "0", None):
+            self.assertEqual(self._req("POST", "/orient", {"rot": bad})[0], 400)
+        self.assertEqual(self._req("POST", "/orient", {"rot": 0}), (200, {"ok": True}))
+        env = json.loads(self.link.worker.sent[-1])
+        self.assertEqual((env["k"], env["d"]), ("orient", {"rot": 0}))
 
 
 class TestHelpers(unittest.TestCase):
@@ -161,13 +228,13 @@ class TestHelpers(unittest.TestCase):
                          {"t": "info", "wifi": "off"})
 
     def test_transport_order(self):
-        self.assertEqual(bb.transport_order({}), ["usb", "ble", "wifi"])
+        self.assertEqual(bb.transport_order({}), ["usb", "wifi"])
         self.assertEqual(bb.transport_order({"transport": "WiFi"}), ["wifi"])
         self.assertEqual(bb.transport_order({"transport": ["wifi", "usb",
                                                            "wifi", "x"]}),
                          ["wifi", "usb"])
         self.assertEqual(bb.transport_order({"transport": "bogus"}),
-                         ["usb", "ble", "wifi"])
+                         ["usb", "wifi"])
 
     def test_split_host(self):
         self.assertEqual(bb.split_host("claude-cyd.local", 8788),
@@ -176,6 +243,51 @@ class TestHelpers(unittest.TestCase):
                          ("10.0.0.9", 9000))
         self.assertEqual(bb.split_host("[::1]:9000", 8788), ("::1", 9000))
         self.assertEqual(bb.split_host("fe80::1", 8788), ("fe80::1", 8788))
+
+
+class TestOpenProject(unittest.TestCase):
+    """A tile tapped on the device -> that project's session in Claude Desktop."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.queue = os.path.join(self.dir, "queue.json")
+        now = time.time()
+        with open(self.queue, "w", encoding="utf-8") as f:
+            json.dump({"sessions": {
+                "a": {"p": "yb", "id": "cli-old", "t": now - 60},
+                "b": {"p": "yb", "id": "cli-run", "run": True, "t": now - 30},
+                "c": {"p": "yb", "id": "cli-wait", "w": True, "t": now - 90},
+                "d": {"p": "other", "id": "cli-x", "w": True, "t": now},
+                "e": {"p": "nr", "t": now}}}, f)  # older hook: no id
+        self.sessions = os.path.join(self.dir, "claude-code-sessions")
+        org = os.path.join(self.sessions, "acct", "org")
+        os.makedirs(org)
+        for local, cli, at in (("local_aa-1", "cli-wait", 5), ("local_bb-2", "cli-wait", 9),
+                               ("local_cc-3", "cli-run", 9), ("local_../x", "cli-old", 9)):
+            name = "local_%d.json" % at if "/" in local else local + ".json"
+            with open(os.path.join(org, name), "w", encoding="utf-8") as f:
+                json.dump({"sessionId": local, "cliSessionId": cli, "lastActivityAt": at}, f)
+
+    def test_waiting_session_wins_then_working_then_newest(self):
+        self.assertEqual(bb.session_for("yb", self.queue), "cli-wait")
+        self.assertEqual(bb.session_for("nr", self.queue), "")
+        self.assertEqual(bb.session_for("nope", self.queue), "")
+        self.assertEqual(bb.session_for("yb", os.path.join(self.dir, "missing")), "")
+
+    def test_desktop_session_maps_the_cli_id_newest_first(self):
+        self.assertEqual(bb.desktop_session("cli-wait", [self.sessions]), "local_bb-2")
+        self.assertEqual(bb.desktop_session("cli-old", [self.sessions]), "")  # bad id
+        self.assertEqual(bb.desktop_session("cli-x", [self.sessions]), "")
+
+    def test_open_project_opens_the_app_link(self):
+        opened = []
+        url = bb.open_project("yb", opened.append, self.queue, [self.sessions])
+        self.assertEqual(opened, ["claude://code/continue?session=local_bb-2"])
+        self.assertEqual(url, opened[0])
+        self.assertEqual(bb.open_project("other", opened.append, self.queue,
+                                         [self.sessions]), "")  # a terminal session
+        self.assertEqual(len(opened), 1)
 
 
 class TestWorkerSends(unittest.TestCase):
@@ -218,6 +330,7 @@ class FakeDevice:
         self.decide = decide  # "allow"/"deny": answer asks with it
         self.got = []         # (kind, body) of every authenticated envelope
         self.wifi, self.ip = "off", ""
+        self.clients = []
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
         self.srv.listen(4)
@@ -233,7 +346,16 @@ class FakeDevice:
                 c, _ = self.srv.accept()
             except OSError:
                 return
+            self.clients.append(c)
             threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+
+    def drop(self):
+        """The cable is pulled: every open connection goes away."""
+        for c in self.clients:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def _out(self, c, obj):
         c.sendall(b"[debug] noise\r\n@buddy " + json.dumps(obj).encode() + b"\r\n")
@@ -342,6 +464,32 @@ class TestStreamTransports(unittest.TestCase):
         self._until(lambda: self._req("GET", "/decision")[1]["decision"]
                     == "allow")
 
+    def test_reconnect_replays_the_last_event_and_usage(self):
+        link = self._wifi()
+        ev = {"pj": [["a", 1, 1, 0, "lendo"]]}
+        self.assertEqual(self._req("POST", "/event", ev)[0], 202)
+        self._until(lambda: ("event", ev) in self.dev.got)
+        link.last_usage = bb.make_envelope("usage", FakeDevice.TOKEN, {"w": [7, -1]})
+        n = len(self.dev.got)
+        self.dev.drop()  # the CYD is unplugged, then powered on again
+        self._until(lambda: self.dev.got[n:][-2:] == [("event", ev), ("usage", {"w": [7, -1]})])
+        self.assertIn("hello", self.dev.kinds()[n:])  # a fresh handshake came first
+
+    def test_cable_plugged_in_while_dormant_links_in_seconds(self):
+        url = "socket://127.0.0.1:%d" % self.dev.port
+        plugged = [True]
+        with mock.patch.object(bb, "SCAN_WINDOW_S", 0), \
+                mock.patch.object(bb, "DORMANT_GAP_S", 999), \
+                mock.patch.object(bb.SerialTransport, "_candidates",
+                                  lambda self: [url] if plugged[0] else []):
+            link = self._usb()
+            plugged[0] = False
+            self.dev.drop()
+            self._until(lambda: not link.connected)
+            time.sleep(1.5)  # gone long enough to be dormant (next full try: 999 s)
+            plugged[0] = True
+            self._until(lambda: link.connected, timeout=5)
+
     def test_wifi_credentials_refused_off_usb(self):
         self._wifi()
         code, r = self._req("POST", "/wifi", {"ssid": "home", "pass": "pw"})
@@ -384,7 +532,7 @@ class TestStreamTransports(unittest.TestCase):
         s.close()
         with mock.patch.object(bb, "load_cfg", lambda: {}):
             th = threading.Thread(target=bb.main,
-                                  args=(["--no-ble", "--port", str(port)],),
+                                  args=(["--no-link", "--port", str(port)],),
                                   daemon=True)
             th.start()
             self.port = port

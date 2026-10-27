@@ -5,34 +5,28 @@
 
 namespace screens {
 
-// Home screen: top status bar + (character region) + bottom stats card. The
-// stats card's counters are animated (eased) copies of the live values, so a
-// number rolls toward its new total like an odometer instead of snapping.
-// The bottom card has two pages (swipe to switch): 0 = the stats card,
-// 1 = the trends card. Clawd and the top bar stay put on both.
+// Home = one agent's screen (the project a tile on the agents page picked;
+// with none picked, every project together): a top bar with the way back,
+// the state in Claude orange, Clawd, a line with sessions / subagents, then
+// two cards -- today's tokens next to the last 7 days, and actions / turns /
+// time. On "sua vez" the cards give way to the Entendi button. The numbers
+// are animated (eased) copies of the live values, so they roll like an
+// odometer instead of snapping.
 
-int card();          // current card page (0 stats / 1 trends)
-void setCard(int c); // switch page; the caller triggers the repaint
-
-// Full repaint of the home chrome (top bar + stats card / needs-you ack pill).
-// A full repaint flashes, so callers reserve it for real layout changes.
+// Full repaint of the home chrome (everything but Clawd's region). A full
+// repaint flashes, so callers reserve it for real layout changes.
 void renderStatic(const char *st);
 
-// Draw the full stats page onto any canvas (yOrg translates screen-y into
-// canvas space; live=true syncs the incremental repaint caches). Used by the
-// full home repaint and by the card-slide snapshots (ui::PAL_IDX + 4bpp).
-void drawStatsPage(TFT_eSPI &c, int yOrg, const char *st,
-                   const ui::CardPal &p, bool live);
-
-// Update ONLY the top-bar status dot + label in place (no flash).
+// Update ONLY the state label and the link mark in place (no flash).
 void renderStatusBar(const char *st);
 
-// Repaint ONLY the headline band inside the card (so rotating the busy verb
-// doesn't flicker the stats grid, which refreshes on its own data changes).
+// Repaint ONLY the state label (so rotating the busy verb doesn't flicker
+// anything else).
 void renderHeadline(const char *st);
 
-// Session-intensity pips in the top bar (1 dot busy, 2 intense, none calm).
-void renderIntensity();
+// The sessions / subagents line under Clawd (repaint it when the queue or
+// the project list moves).
+void renderQueue();
 
 // Top-bar battery glyph (software gauge). renderBattery draws unconditionally
 // (full repaints); renderBatteryIfChanged repaints only when the 5% bucket or
@@ -44,11 +38,12 @@ void renderBatteryIfChanged();
 // read true at once instead of rolling up from zero on the first frame.
 void seedStats();
 
-// Roll the stat counters toward their live targets (odometer feel) and re-tick
-// the session timer; repaints only cells whose text changed. Call every loop.
+// Roll the counters toward their live targets and re-tick the session timer;
+// repaints only cells whose text changed, and the 7-day bars when today
+// moves. Call every loop.
 void rollStats(uint32_t now, const char *st);
 
-// Advance the rotating busy verb / idle line (the caller repaints the headline).
+// Advance the rotating busy verb / idle line (the caller repaints the label).
 void rotateVerb();
 void rotateIdle();
 

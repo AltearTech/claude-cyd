@@ -1,4 +1,6 @@
 #include "hub.h"
+#include "stream.h" // ENVELOPE_MAX
+#include "version.h"
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -9,14 +11,18 @@ Hub hub;
 static AppState g_state;
 static String g_token;
 
+const Project *focusProject() {
+  const AppState &s = g_state;
+  for (int i = 0; s.focus.length() && i < s.projN; i++)
+    if (s.proj[i].name == s.focus)
+      return &s.proj[i];
+  return nullptr;
+}
+
 // Every transport hands raw envelopes over through this queue as heap copies;
 // they're parsed + applied in Hub::loop() on the Arduino loop task -- the
 // "single-threaded AppState" contract, whichever task the bytes arrived on.
 #define Q_DEPTH 12
-// Largest envelope accepted from any transport. BLE can't exceed 512 anyway
-// (NimBLE rejects writes over the characteristic's max length before onWrite),
-// and the hook's event snapshots are ~400 B.
-#define ENVELOPE_MAX 640
 struct Msg {
   char *raw;
   Src src;
@@ -85,24 +91,103 @@ static void applyEvent(JsonVariant d) {
     s.waitId++; // a fresh wait began -> restart the escalating nudge timer
   s.burst = d["burst"] | 0;
   s.agents = d["agents"] | 0;
+  // run queue (sessions + subagents), only when the hook sends one
+  if (d["q"].is<JsonArray>()) {
+    String nq[MAX_QUEUE];
+    uint8_t n = 0;
+    for (JsonVariant v : d["q"].as<JsonArray>())
+      if (n < MAX_QUEUE)
+        nq[n++] = (const char *)(v | "");
+    bool same = n == s.queueN;
+    for (uint8_t i = 0; same && i < n; i++)
+      same = nq[i] == s.queue[i];
+    if (!same) {
+      for (uint8_t i = 0; i < MAX_QUEUE; i++)
+        s.queue[i] = i < n ? nq[i] : String();
+      s.queueN = n;
+      s.queueSeq++;
+    }
+  }
+  // projects page: [[name, sessions, working, agents, activity, tokens today,
+  // tokens lifetime, tools, turns, clip, waiting, age s], ...]
+  if (d["pj"].is<JsonArray>()) {
+    uint8_t n = 0;
+    bool same = true;
+    for (JsonVariant v : d["pj"].as<JsonArray>()) {
+      if (n >= MAX_PROJECTS)
+        break;
+      JsonArray e = v.as<JsonArray>();
+      Project p;
+      p.name = (const char *)(e[0] | "");
+      p.sessions = e[1] | 0;
+      p.working = e[2] | 0;
+      p.agents = e[3] | 0;
+      p.act = (const char *)(e[4] | "");
+      p.tokens = e[5] | 0L;
+      p.tokensAll = e[6] | (long long)0;
+      p.tools = e[7] | 0;
+      p.turns = e[8] | 0;
+      p.clip = (const char *)(e[9] | "");
+      p.waiting = (e[10] | 0) != 0;
+      p.start = millis() - (uint32_t)(e[11] | 0) * 1000UL;
+      Project &o = s.proj[n++];
+      // only what a tile draws repaints the page; the rest just rides along
+      if (o.name != p.name || o.act != p.act || o.sessions != p.sessions ||
+          o.working != p.working || o.agents != p.agents)
+        same = false;
+      o = p;
+    }
+    if (n != s.projN)
+      same = false;
+    s.projN = n;
+    if (!same)
+      s.projSeq++;
+  }
   if (d["budget"].is<long>() || d["budget"].is<int>())
     s.budget = d["budget"] | s.budget; // sticky once provided
   s.actSeq++; // every event ticks this -> renderer switches clip in lock-step
   s.dirty = true;
 }
 
-// "ask" envelope -> show the Allow/Deny prompt; the decision goes back out on
-// every live link (the bridge relays it to the polling hook).
+// "ask" envelope -> show the Allow/Deny prompt (or, with "q", a question and its
+// options); the decision goes back out on every live link (the bridge relays it
+// to the polling hook).
 static void applyAsk(JsonVariant d) {
   g_state.askTool = (const char *)(d["tool"] | "this tool");
+  g_state.askQ = (const char *)(d["q"] | "");
+  g_state.askHead = (const char *)(d["h"] | "");
+  g_state.askProj = (const char *)(d["p"] | "");
+  g_state.askMulti = d["m"] | false;
+  g_state.askOptN = 0;
+  for (JsonVariant o : d["o"].as<JsonArray>())
+    if (g_state.askOptN < 4)
+      g_state.askOpt[g_state.askOptN++] = (const char *)(o | "");
+  g_state.pick = 0;
   g_state.askId++;
   g_state.decision = ""; // reset; undecided until a tap
   g_state.dirty = true;
 }
 
+// "usage" envelope (the bridge polls the plan limits): {"s": [pct, seconds to
+// reset], "w": [...], "f": [...]}; a missing meter reads as not reported.
+static void applyUsage(JsonVariant d) {
+  uint32_t now = millis();
+  auto meter = [&](const char *k, Meter &m) {
+    JsonArray a = d[k].as<JsonArray>();
+    m.pct = a.isNull() ? -1 : (int)(a[0] | -1);
+    long secs = a.isNull() ? -1L : (long)(a[1] | -1L);
+    m.resetAt = secs >= 0 ? now + (uint32_t)secs * 1000UL : 0;
+  };
+  meter("s", g_state.useSession);
+  meter("w", g_state.useWeek);
+  meter("f", g_state.useFable);
+  g_state.usageAt = now ? now : 1;
+  g_state.usageSeq++;
+}
+
 // "wifi" envelope: {"ssid","pass"} stores credentials and (re)connects;
 // {"off":true} forgets them and powers the radio down. Credentials are only
-// taken over USB -- BLE is unencrypted (no bonding), so a WiFi password must
+// taken over USB -- the WiFi link itself is unencrypted, so a password must
 // never ride it; turning WiFi off is harmless from any link.
 static void applyWifi(JsonVariant d, Src src) {
   if (d["off"] | false) {
@@ -148,11 +233,26 @@ void Hub::broadcast(const char *json) {
 }
 
 void Hub::sendInfo(Transport *to) {
-  char j[160];
+  // heap / maxa: free heap and its largest block, so `buddy_bridge.py status`
+  // shows when the radios leave the screen short of sprite memory; lmax: the
+  // slowest loop pass since the last info (touch is read once per pass);
+  // ver / mac: the PC companion offers an update to an older board, and finds
+  // this board's USB port by its MAC (as esptool prints it)
+  uint64_t m = ESP.getEfuseMac(); // byte 0 of the MAC in the low byte
+  char mac[18];
+  snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", (unsigned)(m & 0xFF),
+           (unsigned)(m >> 8 & 0xFF), (unsigned)(m >> 16 & 0xFF),
+           (unsigned)(m >> 24 & 0xFF), (unsigned)(m >> 32 & 0xFF),
+           (unsigned)(m >> 40 & 0xFF));
+  char j[248]; // the WiFi link frames a line in 256 B with its 7 B prefix
   snprintf(j, sizeof(j),
-           "{\"t\":\"info\",\"name\":\"claude-cyd\",\"links\":\"%s\","
-           "\"wifi\":\"%s\",\"ip\":\"%s\"}",
-           g_state.links.c_str(), g_state.wifi.c_str(), g_state.ip.c_str());
+           "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
+           "\"rot\":%u,\"links\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"heap\":%u,"
+           "\"maxa\":%u,\"lmax\":%u}",
+           FW_VERSION, mac, (unsigned)g_state.rot, g_state.links.c_str(),
+           g_state.wifi.c_str(), g_state.ip.c_str(), (unsigned)ESP.getFreeHeap(),
+           (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
+  g_state.loopMax = 0;
   if (to)
     to->send(j);
   else
@@ -186,6 +286,8 @@ void Hub::loop() {
       applyEvent(env["d"]);
     } else if (!strcmp(kind, "ask")) {
       applyAsk(env["d"]);
+    } else if (!strcmp(kind, "usage")) {
+      applyUsage(env["d"]);
     } else if (!strcmp(kind, "hello")) {
       if (from)
         sendInfo(from); // who we are + where WiFi stands
@@ -197,7 +299,15 @@ void Hub::loop() {
       // always answer (a state change also broadcasts on its own): the
       // bridge waits for this even when nothing changed, e.g. already off
       sendInfo(nullptr);
-    } // "ping": liveness only (seen() above)
+    } else if (!strcmp(kind, "orient")) {
+      // {"rot": 0 | 1} from any link: main.cpp saves it, answers and restarts
+      int r = env["d"]["rot"] | -1;
+      if (r == 0 || r == 1)
+        g_state.rotReq = r;
+    } else if (!strcmp(kind, "ping")) {
+      if (from) // liveness (seen() above); the reply keeps heap / lmax fresh
+        sendInfo(from);
+    }
   }
 
   // which links have a host attached (drives the link dot + "sleep" state);
@@ -217,15 +327,16 @@ void Hub::loop() {
     g_state.dirty = true;
   }
 
-  // push a fresh Allow/Deny out on every live link
+  // push a fresh Allow/Deny (or answer + picked options) out on every live link
   static uint32_t lastPushed = 0;
   if (g_state.decidedId == g_state.askId && g_state.decidedId != lastPushed &&
       g_state.decision.length()) {
     lastPushed = g_state.decidedId;
-    char j[80];
+    char j[96];
     snprintf(j, sizeof(j),
-             "{\"t\":\"decision\",\"askId\":%lu,\"decision\":\"%s\"}",
-             (unsigned long)g_state.decidedId, g_state.decision.c_str());
+             "{\"t\":\"decision\",\"askId\":%lu,\"decision\":\"%s\",\"pick\":%u}",
+             (unsigned long)g_state.decidedId, g_state.decision.c_str(),
+             (unsigned)g_state.pick);
     broadcast(j);
   }
 }

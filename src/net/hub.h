@@ -3,16 +3,41 @@
 
 namespace net {
 
+// One tile of the projects page: a project's live sessions, consolidated --
+// also what home shows once the tile is tapped.
+struct Project {
+  String name, act;  // project (cwd basename) and its newest activity label
+  String clip;       // its working session's mascot clip ("" = busy carousel)
+  uint8_t sessions = 0, working = 0, agents = 0;
+  bool waiting = false;     // handed the turn back, nothing running
+  long tokens = 0;          // its sessions' tokens today
+  long long tokensAll = 0;  // ... over their lifetimes
+  int tools = 0, turns = 0; // ... today
+  uint32_t start = 0;       // millis() its oldest live session began
+};
+constexpr int MAX_PROJECTS = 12; // two pages of six tiles
+
+// One plan-usage meter, as Claude's /usage shows it: share used, and when it
+// renews.
+struct Meter {
+  int pct = -1;         // 0..100; -1 = not reported
+  uint32_t resetAt = 0; // millis() it renews; 0 = unknown
+};
+constexpr int MAX_QUEUE = 6;     // run-queue lines kept (home shows 3)
+
 // Shared app state, written ONLY by Hub::loop() (which drains the ingress
 // queue on the Arduino loop task) and read by the renderer. Single-threaded,
 // no locking -- transport callbacks on other tasks never touch this struct,
 // they only enqueue.
 struct AppState {
   bool linkUp = false;     // a host (the PC bridge) is attached on any transport
-  String links;            // which ones, e.g. "USB", "BLE", "USB+WiFi"; "" = none
+  String links;            // which ones, e.g. "USB", "WiFi", "USB+WiFi"; "" = none
   String wifi = "off";     // WiFi transport: "off" / "connecting" / "up"
   String ip;               // WiFi address while "up"
   uint32_t netSeq = 0;     // bumps when links / WiFi change (screens repaint)
+  uint32_t loopMax = 0;    // slowest loop pass (ms) since the last info message
+  uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing
+  int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
   String token; // shared secret; envelopes must carry it as "tok"
   // latest session snapshot from the hook
   int total = 0, running = 0;
@@ -44,14 +69,42 @@ struct AppState {
   // the number of active subagents. Drive the calm/busy/intense tier.
   int burst = 0;
   int agents = 0;
+  // run queue for the home panel: up to MAX_QUEUE lines built by the hook, each
+  // "<kind>|<text>" (s = a session at work, i = an idle session, a = a running
+  // subagent). queueSeq bumps whenever the list changes, so it repaints once.
+  String queue[MAX_QUEUE];
+  uint8_t queueN = 0;
+  uint32_t queueSeq = 0;
+  // projects page (Stream Deck style), busiest first, from the hook's "pj";
+  // projSeq bumps whenever the list changes.
+  Project proj[MAX_PROJECTS];
+  uint8_t projN = 0;
+  uint32_t projSeq = 0;
+  // the project a tile tap picked: home then shows only it ("" = every one).
+  // Set by the UI, never by the hub.
+  String focus;
+  // plan usage limits (the bridge's "usage" envelope): the 5-hour session, the
+  // week (all models) and the week's Fable share. usageAt = millis() the last
+  // one arrived (0 = never); usageSeq bumps on each.
+  Meter useSession, useWeek, useFable;
+  uint32_t usageAt = 0, usageSeq = 0;
   // optional daily token budget (from buddy.json); 0 = unset -> no budget gauge.
   long budget = 0;
   // on-device approval of a pending tool call (the PermissionRequest hook sends
   // an "ask" envelope, then polls the bridge, which relays our decision).
   String askTool;          // tool awaiting a tap; "" = none pending
   uint32_t askId = 0;      // bumps on each ask
-  String decision;         // "allow"/"deny" once the user taps; "" = undecided
+  String decision;         // "allow"/"deny"/"answer" once the user taps; "" = undecided
   uint32_t decidedId = 0;  // the askId the decision belongs to
+  // AskUserQuestion on the device: an "ask" carrying "q" shows one question and
+  // up to 4 option buttons (the hook steps through multi-question prompts).
+  String askQ;             // question text; "" = this ask is a tool approval
+  String askHead;          // header chip (+ step, e.g. "Deploy 1/2")
+  String askProj;          // project asking (its folder name)
+  String askOpt[4];        // option labels
+  uint8_t askOptN = 0;
+  bool askMulti = false;   // multiSelect: taps toggle, OK submits
+  uint8_t pick = 0;        // chosen options (bit i = option i) for "answer"
   // host timestamp (ms) of the last APPLIED event. Async hooks can deliver out
   // of order, so we drop any event older than this -> a late PostToolUse can't
   // re-assert "running" after the Stop that already ended the turn.
@@ -103,5 +156,8 @@ public:
 };
 
 extern Hub hub;
+
+// the focused project's tile data; null when none is picked (or it left the list)
+const Project *focusProject();
 
 } // namespace net

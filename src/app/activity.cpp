@@ -3,17 +3,18 @@
 
 namespace app {
 
+// state-label words, drawn in capitals (Silkscreen) like a "WORKING" sign
 const char *WHIMSY[] = {
-    "Whirring...",  "Pondering...",   "Brewing...",   "Churning...",
-    "Noodling...",  "Cogitating...",  "Conjuring...", "Percolating...",
-    "Simmering...", "Marinating...",  "Mulling...",   "Vibing...",
-    "Crunching...", "Stewing...",     "Spinning...",  "Forging...",
-    "Hatching...",  "Musing...",      "Cooking...",   "Tinkering..."};
+    "Zumbindo",   "Ponderando", "Fermentando", "Mexendo",
+    "Matutando",  "Cogitando",  "Conjurando",  "Coando",
+    "Fervilhando", "Marinando", "Remoendo",    "Vibrando",
+    "Triturando", "Cozinhando", "Girando",     "Forjando",
+    "Chocando",   "Divagando",  "Processando", "Ajustando"};
 const int N_WHIMSY = sizeof(WHIMSY) / sizeof(WHIMSY[0]);
 
-const char *IDLE_MSGS[] = {"Ready for you", "All caught up",
-                           "Standing by", "At your service",
-                           "Idle"};
+const char *IDLE_MSGS[] = {"Pronto pra você", "Tudo em dia",
+                           "A postos", "Ao seu dispor",
+                           "Ocioso"};
 const int N_IDLE = sizeof(IDLE_MSGS) / sizeof(IDLE_MSGS[0]);
 
 int intensityTier(int burst, int agents) {
@@ -52,38 +53,38 @@ uint32_t actTimeout(const char *st) {
 }
 
 const char *actVerb(const char *st) {
-  if (!strcmp(st, "typing")) return "Editing...";
-  if (!strcmp(st, "building")) return "Running...";
-  if (!strcmp(st, "thinking")) return "Thinking...";
-  if (!strcmp(st, "reading")) return "Reading...";
-  if (!strcmp(st, "searching")) return "Searching...";
-  if (!strcmp(st, "planning")) return "Planning...";
-  if (!strcmp(st, "tooling")) return "Using tools...";
-  if (!strcmp(st, "juggling")) return "Delegating...";
-  if (!strcmp(st, "sweeping")) return "Compacting..."; // PreCompact fx
-  return "Working...";
+  if (!strcmp(st, "typing")) return "Editando";
+  if (!strcmp(st, "building")) return "Executando";
+  if (!strcmp(st, "thinking")) return "Pensando";
+  if (!strcmp(st, "reading")) return "Lendo";
+  if (!strcmp(st, "searching")) return "Buscando";
+  if (!strcmp(st, "planning")) return "Planejando";
+  if (!strcmp(st, "tooling")) return "Ferramentas";
+  if (!strcmp(st, "juggling")) return "Delegando";
+  if (!strcmp(st, "sweeping")) return "Compactando"; // PreCompact fx
+  return "Trabalhando";
 }
 
 uint16_t stateColor(const char *st) {
   if (isWork(st)) return C_CORAL;                // orange (working)
   if (!strcmp(st, "dizzy")) return 0xA81F;       // purple
-  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return 0xFD20; // amber alert
-  if (!strcmp(st, "error")) return 0xC1C5;       // muted red
-  if (!strcmp(st, "celebrate")) return 0x2DEA;   // green
+  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return C_CORAL;
+  if (!strcmp(st, "error")) return C_NO;
+  if (!strcmp(st, "celebrate")) return C_CORAL;
   if (!strcmp(st, "heart")) return 0xFB56;        // pink
-  if (!strcmp(st, "idle")) return 0x2DEA;        // green (connected, ready)
-  return 0x4208;                                 // asleep grey
+  if (!strcmp(st, "idle")) return C_TEXT;        // connected, ready
+  return C_DIM;                                  // asleep
 }
 
 const char *stateLabel(const char *st) {
-  if (isWork(st)) return "WORKING";
-  if (!strcmp(st, "dizzy")) return "DIZZY";
-  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return "NEEDS YOU";
-  if (!strcmp(st, "error")) return "OOPS";
-  if (!strcmp(st, "celebrate")) return "DONE!";
-  if (!strcmp(st, "heart")) return "HELLO";
-  if (!strcmp(st, "idle")) return "READY";
-  return "ASLEEP";
+  if (isWork(st)) return "TRABALHANDO";
+  if (!strcmp(st, "dizzy")) return "TONTO";
+  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return "SUA VEZ";
+  if (!strcmp(st, "error")) return "OPS";
+  if (!strcmp(st, "celebrate")) return "FEITO!";
+  if (!strcmp(st, "heart")) return "OLÁ";
+  if (!strcmp(st, "idle")) return "PRONTO";
+  return "DORMINDO";
 }
 
 } // namespace app

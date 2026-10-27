@@ -5,6 +5,7 @@
 #include "battery.h"
 #include "ui/text.h"
 #include "ui/theme.h"
+#include "ui/widgets.h"
 
 namespace app {
 
@@ -16,12 +17,12 @@ void powerOff(hal::Display &display, hal::Touch &touch, hal::Led &led,
   saveStatsIfChanged(storage, true); // persist before deep sleep (wakes as a cold boot)
   historySaveIfChanged(storage, true);
   battery::noteDeepSleep(); // stamp the sleep start so boot can charge the gap
-  t.fillScreen(TFT_BLACK);
-  // 12pt bold: the default copy AND "Battery low - charge me" both fit 240px
-  ui::gtext(title, W / 2, H / 2 - 12, &FreeSansBold12pt7b, C_CORAL,
-            TFT_BLACK, MC_DATUM);
-  ui::gtext("tap screen or RST to wake", W / 2, H / 2 + 20, &FreeSans9pt7b,
-            C_MUTED, TFT_BLACK, MC_DATUM);
+  t.fillScreen(C_BG);
+  ui::drawMascot(t, (W - 72) / 2, H / 2 - 80, 6, C_IDLE);
+  ui::gtextClamp(title, W / 2, ui::capMid(&Silk16, H / 2 - 12), &Silk16, C_CORAL,
+                 C_BG, C_BASELINE, W - 16);
+  ui::gtext("toque para ligar", W / 2, ui::capMid(&VT25, H / 2 + 20), &VT25,
+            C_MUTED, C_BG, C_BASELINE);
   delay(1400); // let the message register before the screen cuts
   // wait for the selecting tap to lift, or the held touch would wake us at once
   for (uint32_t t0 = millis(); touch.rawPressed() && millis() - t0 < 15000;)

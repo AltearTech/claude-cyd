@@ -1,139 +1,108 @@
-# CYD Claude Buddy
+# Claude CYD
 
-<p align="center">
-  <img src="assets/project-cover.png" width="960" alt="CYD Claude Buddy — a yellow ESP32 display with the orange Clawd mascot">
-</p>
+Um painel físico para o **Claude Code** numa *Cheap Yellow Display* (ESP32-2432S028R):
+a tela mostra o que cada agente está fazendo, deixa responder às perguntas do Claude e
+aprovar ferramentas pelo toque, e acompanha os limites de uso do plano. No Windows, um
+app na bandeja (o *companion*) mantém a ligação com a placa, mostra os dados dela e
+instala, atualiza ou reinstala o sistema em placas novas.
 
-A tiny desk companion for **Claude Code**, built on the **ESP32 Cheap Yellow Display**.
-Clawd acts out your coding activity, tracks usage, and nudges you when Claude needs you.
+Baseado no [claude-buddy-cyd](https://github.com/wangkant/claude-buddy-cyd) de
+Qiankang (Kant) Wang (MIT), com interface em pt-BR, tela preta com o laranja do Claude e
+o companion para Windows.
 
-- **Live animations** for editing, running commands, reading, thinking, and more.
-- **Usage at a glance:** tokens, tool calls, turns, sessions, and daily trends.
-- **USB, Bluetooth LE, or WiFi**, with a bridge that starts and stops on demand.
+## O que ele faz
 
-[Animations](#clawd-in-action) · [Quick start](#quick-start) · [User guide](docs/GUIDE.md) · [Hook setup](tools/HOOKS.md)
+| Na placa | No PC (companion na bandeja) |
+|---|---|
+| **Agentes**: um quadrado por projeto, com o Clawd animado enquanto trabalha e um "!" quando é a sua vez; tocar abre o projeto na placa **e** a sessão no app do Claude | Ícone do Clawd: laranja (conectada) ou cinza (procurando) |
+| **Projeto**: estado, sessões e subagentes, tokens de hoje e dos últimos 7 dias, ações, turnos e tempo | Janela com os dados da placa: MAC, versão, orientação, WiFi/IP, RAM |
+| **Pergunta** (AskUserQuestion): o nome do projeto, a pergunta inteira (a fonte diminui ou ganha uma página própria) e as opções | Tela **deitada ou em pé**, trocada pelo PC |
+| **Permitir ferramenta**: Negar / Permitir | Conexão: automática, só cabo USB ou só WiFi |
+| **Uso do Claude**: medidores da sessão de 5 h, da semana e do Fable | WiFi da placa pelo cabo, limites de uso, abrir a sessão ao tocar |
+| **Conexão sem cabo**: WiFi configurado pelo celular com QR | **Assistente**: instalar numa CYD nova, atualizar, resetar e reinstalar |
+| **Ajustes** (toque longo): silêncio, brilho, estatísticas, calibração do toque | Aviso quando a placa está numa versão antiga |
 
-## Clawd in action
+A placa fala com o PC pelo **cabo USB** ou pelo **WiFi** da casa. Não há Bluetooth.
 
+## Hardware
 
-All **29 animations**, as shown on the device. Click a preview to open the GIF.
+- **ESP32-2432S028R** ("CYD", 2,8", ILI9341 240×320, toque resistivo XPT2046, USB CH340).
+  Uma unidade com o painel TN TPM408 precisa de `TFT_INVERSION_ON` (já no `platformio.ini`).
+- Um **cabo USB de dados** (muitos só carregam; o Windows nem mostra a porta COM).
 
-### Working
+## Começo rápido (Windows)
 
-<table>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/typing.gif"><img src="data/clawd/typing.gif" width="190" height="140" alt="Clawd — typing"></a><br> <strong>Typing</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/writing.gif"><img src="data/clawd/writing.gif" width="190" height="140" alt="Clawd — writing"></a><br> <strong>Writing</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/terminal.gif"><img src="data/clawd/terminal.gif" width="190" height="140" alt="Clawd — running commands"></a><br> <strong>Running commands</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/hammering.gif"><img src="data/clawd/hammering.gif" width="190" height="140" alt="Clawd — building"></a><br> <strong>Building</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/reading.gif"><img src="data/clawd/reading.gif" width="190" height="140" alt="Clawd — reading"></a><br> <strong>Reading</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/scanning.gif"><img src="data/clawd/scanning.gif" width="190" height="140" alt="Clawd — inspecting"></a><br> <strong>Inspecting</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/searching.gif"><img src="data/clawd/searching.gif" width="190" height="140" alt="Clawd — searching"></a><br> <strong>Searching</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/planning.gif"><img src="data/clawd/planning.gif" width="190" height="140" alt="Clawd — planning"></a><br> <strong>Planning</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/tooling.gif"><img src="data/clawd/tooling.gif" width="190" height="140" alt="Clawd — using tools"></a><br> <strong>Using tools</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/delegating.gif"><img src="data/clawd/delegating.gif" width="190" height="140" alt="Clawd — delegating"></a><br> <strong>Delegating</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/pondering.gif"><img src="data/clawd/pondering.gif" width="190" height="140" alt="Clawd — thinking"></a><br> <strong>Thinking</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/sweeping.gif"><img src="data/clawd/sweeping.gif" width="190" height="140" alt="Clawd — compacting"></a><br> <strong>Compacting</strong></td>
-  </tr>
-</table>
+1. **Requisitos**: Python 3.11+ com `pyserial` (o venv do PlatformIO serve), PlatformIO
+   e o Claude Code.
+2. **Compilar o firmware e o personagem**:
+   ```powershell
+   pio run -e cyd
+   pio run -e cyd -t buildfs
+   ```
+3. **Instalar no PC** (copia hooks, bridge, companion e instalador para `~/.claude`,
+   cria os atalhos no menu Iniciar e abre o app):
+   ```powershell
+   python tools\install_pc.py
+   ```
+4. **Registrar os hooks** no `~/.claude/settings.json` (uma vez):
+   [docs/INSTALACAO.md](docs/INSTALACAO.md#3-registrar-os-hooks).
+5. **Gravar a placa**: ligue a CYD no USB e abra *Instalar numa CYD nova* (menu Iniciar
+   ou ícone na bandeja). O assistente pergunta se a tela vai ficar **deitada ou em pé**.
 
-### Creative
+O passo a passo completo, com WiFi, atualização e reinstalação, está em
+[docs/INSTALACAO.md](docs/INSTALACAO.md).
 
-<table>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/brewing.gif"><img src="data/clawd/brewing.gif" width="190" height="140" alt="Clawd — brewing"></a><br> <strong>Brewing</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/forging.gif"><img src="data/clawd/forging.gif" width="190" height="140" alt="Clawd — forging"></a><br> <strong>Forging</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/conjuring.gif"><img src="data/clawd/conjuring.gif" width="190" height="140" alt="Clawd — conjuring"></a><br> <strong>Conjuring</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/juggling.gif"><img src="data/clawd/juggling.gif" width="190" height="140" alt="Clawd — juggling"></a><br> <strong>Juggling</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/painting.gif"><img src="data/clawd/painting.gif" width="190" height="140" alt="Clawd — painting"></a><br> <strong>Painting</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/churning.gif"><img src="data/clawd/churning.gif" width="190" height="140" alt="Clawd — turning gears"></a><br> <strong>Turning gears</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/stacking.gif"><img src="data/clawd/stacking.gif" width="190" height="140" alt="Clawd — stacking blocks"></a><br> <strong>Stacking blocks</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/vibing.gif"><img src="data/clawd/vibing.gif" width="190" height="140" alt="Clawd — vibing"></a><br> <strong>Vibing</strong></td>
-    <td></td>
-  </tr>
-</table>
+## Versões
 
-### Rest & reactions
+A versão do firmware fica em [`src/version.h`](src/version.h) (`FW_VERSION`). A placa
+informa a dela ao PC; quando ela é mais antiga que a que o companion carrega, aparece um
+aviso na bandeja. A **atualização** troca só o firmware e o personagem e mantém o token,
+o WiFi e as estatísticas. Suba o número a cada versão que as placas devem receber.
 
-<table>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/sleep.gif"><img src="data/clawd/sleep.gif" width="190" height="140" alt="Clawd — sleeping"></a><br> <strong>Sleeping</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/idle_blink.gif"><img src="data/clawd/idle_blink.gif" width="190" height="140" alt="Clawd — blinking"></a><br> <strong>Blinking</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/idle_look.gif"><img src="data/clawd/idle_look.gif" width="190" height="140" alt="Clawd — looking around"></a><br> <strong>Looking around</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/idle_hop.gif"><img src="data/clawd/idle_hop.gif" width="190" height="140" alt="Clawd — happy hop"></a><br> <strong>Happy hop</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/attention.gif"><img src="data/clawd/attention.gif" width="190" height="140" alt="Clawd — needs you"></a><br> <strong>Needs you</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/celebrate.gif"><img src="data/clawd/celebrate.gif" width="190" height="140" alt="Clawd — done!"></a><br> <strong>Done!</strong></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><a href="data/clawd/heart.gif"><img src="data/clawd/heart.gif" width="190" height="140" alt="Clawd — hello"></a><br> <strong>Hello</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/error.gif"><img src="data/clawd/error.gif" width="190" height="140" alt="Clawd — oops"></a><br> <strong>Oops</strong></td>
-    <td align="center" width="33%"><a href="data/clawd/dizzy.gif"><img src="data/clawd/dizzy.gif" width="190" height="140" alt="Clawd — dizzy"></a><br> <strong>Dizzy</strong></td>
-  </tr>
-</table>
+## Documentação
 
-## Quick start
+- [Instalação e uso](docs/INSTALACAO.md): PC, hooks, placa, WiFi, orientação, atualizar e reinstalar
+- [Arquitetura](docs/ARQUITETURA.md): componentes, fluxo de dados, arquivos e memória da placa
+- [Protocolo](docs/PROTOCOLO.md): mensagens entre PC e placa e a API HTTP do bridge
+- [Problemas comuns](docs/PROBLEMAS.md): cabo, gravação, terminais abertos, toque, WiFi
+- [tools/HOOKS.md](tools/HOOKS.md): referência dos hooks (do projeto original, em inglês)
+- `docs/DESIGN.md` e `docs/GUIDE.md` descrevem o projeto original (em inglês); partes
+  como o Bluetooth não valem mais aqui.
 
-You need an **ESP32-2432S028R (CYD)**, a USB cable, **Python 3**, and
-[PlatformIO](https://platformio.org/). The reference board uses an **ILI9341** display.
+## Estrutura
 
-**1. Clone and flash** both firmware and animations:
-
-```bash
-git clone https://github.com/wangkant/claude-buddy-cyd.git
-cd claude-buddy-cyd
-pio run -e cyd -t upload
-pio run -e cyd -t uploadfs
-python -m pip install pyserial bleak
+```
+src/                firmware (PlatformIO, Arduino-ESP32 2.x, TFT_eSPI)
+  screens/          telas: agentes (deck), projeto (home), pergunta/permissão (ask),
+                    uso, ajustes, estatísticas, conexão
+  net/              hub de mensagens, links USB e WiFi, portal WiFi (QR)
+  hal/              tela, toque, LED, NVS
+  render/           o personagem (GIFs do Clawd)
+  ui/               texto, fontes (Silkscreen e VT323 em Latin-1), widgets, tema
+data/clawd/         as animações do Clawd (imagem LittleFS)
+tools/              lado do PC
+  buddy_hook.py     hook do Claude Code: manda o estado ao bridge
+  buddy_bridge.py   bridge local (127.0.0.1:8787) até a placa por USB ou WiFi
+  buddy_tray.py     companion da bandeja do Windows
+  buddy_setup.py    grava / atualiza placas (usado pelo assistente; também é CLI)
+  install_pc.py     instalador do PC
+  gen_fonts.py      gera os cabeçalhos de fonte a partir de TTFs
 ```
 
-**2. Configure the device token.** Long-press the screen → **Settings**, then
-copy the token into `~/.claude/buddy.json`:
+## Testes
 
-```json
-{ "token": "<device token>" }
+```powershell
+cd tools
+python -m unittest test_buddy_hook test_buddy_bridge test_buddy_tray test_buddy_setup
 ```
 
-**3. Register the [Claude Code hooks](tools/HOOKS.md#2-hooks-claudesettingsjson)**
-in `~/.claude/settings.json`, using the absolute path to `tools/buddy_hook.py`.
-Start a Claude Code session and Clawd wakes up.
+## Créditos e licença
 
-USB and BLE work immediately; [WiFi is opt-in](docs/GUIDE.md#connections-usb-ble-wifi).
-The bridge tries **USB → BLE → WiFi**. If flashing reports a busy port, run
-`python tools/buddy_bridge.py stop` first.
-
-## Using your buddy
-
-Tap Clawd to say hello, swipe to switch between stats and trends, and long-press
-for settings. Tap **Got it** to dismiss an alert; triple-tap for a surprise.
-
-| More details | Guide |
-| --- | --- |
-| Setup, transports, and remote computers | [Connection guide](docs/GUIDE.md#connections-usb-ble-wifi) |
-| States, controls, and token counting | [Display & usage](docs/GUIDE.md#what-it-shows) |
-| Battery power and other ESP32 boards | [Hardware](docs/GUIDE.md#hardware) |
-| Common issues and development checks | [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Development](docs/GUIDE.md#development) |
-
-## License & credits
-
-- **Code & tooling:** [MIT](LICENSE). © 2026 Qiankang (Kant) Wang.
-- **Clawd:** Anthropic's character, © Anthropic, PBC. These sprites are drawn by
-  `tools/art/clawd_gen.py`; earlier releases adapted art from
-  [clawd-on-desk](https://github.com/rullerzhou-afk/clawd-on-desk).
-- Inspired by [claude-desktop-buddy](https://github.com/anthropics/claude-desktop-buddy) (MIT).
-- CYD pinouts: [ESP32-Cheap-Yellow-Display](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display) (MIT).
-
-Unofficial personal fan project, not affiliated with, sponsored by, or endorsed
-by Anthropic. Claude and Clawd belong to Anthropic, PBC; used here to interoperate
-with Claude Code for a non-commercial maker build.
+- Projeto original: [wangkant/claude-buddy-cyd](https://github.com/wangkant/claude-buddy-cyd),
+  licença MIT ([LICENSE](LICENSE)); as animações do Clawd vêm de lá.
+- Fontes [Silkscreen](https://fonts.google.com/specimen/Silkscreen) (The Silkscreen
+  Project Authors) e [VT323](https://fonts.google.com/specimen/VT323) (The VT323 Project
+  Authors), SIL Open Font License 1.1
+  ([src/ui/fonts/OFL-Silkscreen.txt](src/ui/fonts/OFL-Silkscreen.txt),
+  [src/ui/fonts/OFL-VT323.txt](src/ui/fonts/OFL-VT323.txt)).
+- Claude e Claude Code são da Anthropic; este projeto não é oficial.

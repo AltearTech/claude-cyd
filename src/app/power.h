@@ -11,6 +11,6 @@ namespace app {
 // either way the device cold-boots straight back into the dashboard.
 // `title` lets callers say why ("Battery low - charge me"). Does not return.
 void powerOff(hal::Display &display, hal::Touch &touch, hal::Led &led,
-              hal::Storage &storage, const char *title = "Powering off");
+              hal::Storage &storage, const char *title = "Desligando");
 
 } // namespace app

@@ -1,0 +1,1066 @@
+"""Claude CYD in the Windows notification area (tray).
+
+Keeps buddy_bridge.py running with no console window, shows the link to the
+CYD in its icon (orange Clawd = connected, grey = looking for it) and holds the
+buddy.json settings behind a small window. Run it with pythonw.exe; the hook
+starts it beside the bridge, and a second copy exits at once.
+
+The bridge stays its own process: this app only starts it when it isn't
+running, reads its GET / every few seconds (which also keeps it from exiting
+idle) and asks it to quit (POST /quit) so new settings take effect.
+"""
+import json
+import os
+import queue
+import struct
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
+CFG = os.path.join(CLAUDE_DIR, "buddy.json")
+LOG = os.path.join(CLAUDE_DIR, "buddy_tray.log")
+ICON = os.path.join(HERE, "claude_cyd.ico")
+ORANGE, GREY, DARK = (230, 117, 65), (140, 140, 140), (90, 90, 90)
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "ClaudeCYD"
+POLL_S = 3
+TRANSPORTS = (("auto", "Automático (cabo, depois WiFi)"),
+              ("usb", "Só o cabo USB"), ("wifi", "Só WiFi"))
+ROTATIONS = ((1, "Deitada (320×240, cabo USB à direita)"),
+             (0, "Em pé (240×320, cabo USB embaixo)"))  # NVS / info "rot"
+ROT_NAME = {1: "deitada", 0: "em pé"}
+
+
+# ---- the icon: Clawd, as on the CYD (pixel art, 12 x 7 cells) ---------------
+MASCOT = ["..########..", "..#.####.#..", "############", "############",
+          "..########..", "..#.#..#.#..", "..#.#..#.#.."]
+
+
+def clawd_rgba(size, rgb):
+    """size x size RGBA, top-down: Clawd in `rgb` on a dark rounded tile (his
+    eyes are holes in him, so they show the tile)."""
+    px = bytearray(size * size * 4)
+    r = max(2, size // 6)
+    for y in range(size):
+        for x in range(size):
+            dx = max(r - x, 0, x - (size - 1 - r))
+            dy = max(r - y, 0, y - (size - 1 - r))
+            if dx * dx + dy * dy <= r * r:
+                px[(y * size + x) * 4:(y * size + x) * 4 + 4] = bytes((26, 26, 26, 255))
+    s = max(1, (size * 3 // 4) // 12)
+    ox, oy = (size - 12 * s) // 2, (size - 7 * s) // 2
+    for row, cells in enumerate(MASCOT):
+        for col, ch in enumerate(cells):
+            if ch != "#":
+                continue
+            for y in range(oy + row * s, oy + row * s + s):
+                for x in range(ox + col * s, ox + col * s + s):
+                    px[(y * size + x) * 4:(y * size + x) * 4 + 4] = bytes(rgb) + b"\xff"
+    return px
+
+
+def png_bytes(size, rgba):
+    rows = b"".join(b"\x00" + bytes(rgba[y * size * 4:(y + 1) * size * 4]) for y in range(size))
+    chunk = lambda t, d: (struct.pack(">I", len(d)) + t + d
+                          + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def write_icon(path, sizes=(16, 20, 24, 32, 48, 64, 128, 256), rgb=ORANGE):
+    """A Windows .ico (PNG entries) of Clawd, for the windows and shortcuts."""
+    images = [png_bytes(n, clawd_rgba(n, rgb)) for n in sizes]
+    out = struct.pack("<HHH", 0, 1, len(sizes))
+    offset = 6 + 16 * len(sizes)
+    for n, img in zip(sizes, images):
+        out += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(img), offset)
+        offset += len(img)
+    with open(path, "wb") as f:
+        f.write(out + b"".join(images))
+
+
+# ---- settings and the bridge (no Win32 here: tests import these) ------------
+def log(msg):
+    try:
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 200_000:
+            os.replace(LOG, LOG + ".1")
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+def load_cfg(path=None):
+    try:
+        with open(path or CFG, "r", encoding="utf-8") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_cfg(changes, path=None):
+    """Merge `changes` into buddy.json (a None value removes that key) and
+    write it atomically, keeping every other key (token, python, ...)."""
+    path = path or CFG
+    cfg = load_cfg(path)
+    for k, v in changes.items():
+        if v is None:
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, path)
+    return cfg
+
+
+def windowless(exe):
+    """pythonw.exe beside a python.exe: a console python started without a
+    console opens a terminal window (a venv's python.exe is a launcher)."""
+    w = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    if os.path.basename(exe).lower() == "python.exe" and os.path.isfile(w):
+        return w
+    return exe
+
+
+def bridge_python(cfg):
+    p = cfg.get("python")
+    return windowless(p if isinstance(p, str) and os.path.isfile(p) else sys.executable)
+
+
+def tray_command():
+    return '"%s" "%s"' % (windowless(sys.executable), os.path.abspath(__file__))
+
+
+def bridge_call(method, path, body=None, timeout=3):
+    """(status, json) from the local bridge, or None when nothing listens."""
+    cfg = load_cfg()
+    url = "http://127.0.0.1:%d%s" % (int(cfg.get("port", 8787) or 8787), path)
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "X-Buddy-Token": cfg.get("token", ""), "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read().decode("utf-8") or "{}")
+        except Exception:
+            return e.code, {}
+    except Exception:
+        return None
+
+
+def spawn_bridge():
+    cfg = load_cfg()
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+          "stderr": subprocess.DEVNULL, "close_fds": True}
+    if sys.platform == "win32":
+        # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+        kw["creationflags"] = 0x00000008 | 0x08000000 | 0x00000200
+    subprocess.Popen([bridge_python(cfg), os.path.join(HERE, "buddy_bridge.py")], **kw)
+
+
+def status_text(st):
+    """The bridge's GET / answer -> ("up" | "idle" | "down", a pt-BR line)."""
+    if not st or st[0] != 200:
+        return "down", "iniciando a ponte com o PC..."
+    s = st[1]
+    if s.get("connected"):
+        dev = s.get("device") or {}
+        extra = " · %s" % dev["ip"] if dev.get("ip") else ""
+        return "up", "conectada por %s%s" % (s.get("link") or "?", extra)
+    return "idle", "procurando a CYD (cabo USB ou WiFi)"
+
+
+def board_info(st):
+    """The connected board's info message from a GET / answer, or {}."""
+    if st and st[0] == 200 and st[1].get("connected"):
+        return st[1].get("device") or {}
+    return {}
+
+
+def board_details(dev, update=None):
+    """Two or three pt-BR lines about the board for the settings window."""
+    import buddy_setup as bs
+    if not dev:
+        return "Ligue a CYD no cabo USB (ou deixe-a no WiFi) para ver os dados dela."
+    a = ["versão " + (dev.get("ver") or "antiga, sem número")]
+    if dev.get("mac"):
+        a.insert(0, "MAC " + dev["mac"])
+    if dev.get("rot") in ROT_NAME:
+        a.append("tela " + ROT_NAME[dev["rot"]])
+    wifi = dev.get("wifi")
+    b = ["WiFi " + (dev["ip"] if wifi == "up" and dev.get("ip") else
+                    {"off": "desligado", "connecting": "conectando"}.get(wifi, wifi or "?"))]
+    if dev.get("heap"):
+        b.append("RAM livre %d KB" % (dev["heap"] // 1024))
+    b.append("firmware neste PC: %s" % (bs.bundled_version() or "nenhum"))
+    out = " · ".join(a) + "\n" + " · ".join(b)
+    if update:
+        out += "\nNova versão %s disponível para esta placa." % update[1]
+    return out
+
+
+def run_at_login():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_NAME)
+        return True
+    except OSError:
+        return False
+
+
+def set_run_at_login(on):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, tray_command())
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
+def restart_bridge():
+    """Ask the bridge to quit; the supervisor starts a fresh one (re-reading
+    buddy.json) within a few seconds."""
+    bridge_call("POST", "/quit", {})
+
+
+class Supervisor(threading.Thread):
+    """Keeps a bridge running and reports its state every POLL_S."""
+
+    def __init__(self, on_status):
+        super().__init__(daemon=True)
+        self.on_status = on_status
+        self.stopped = threading.Event()
+        self._spawned = -1e9
+
+    def run(self):
+        while not self.stopped.is_set():
+            st = bridge_call("GET", "/")
+            if st is None and time.monotonic() - self._spawned > 10:
+                self._spawned = time.monotonic()
+                try:
+                    spawn_bridge()
+                except Exception as e:
+                    log("spawn failed: %r" % e)
+            self.on_status(st)
+            self.stopped.wait(POLL_S)
+
+
+# ---- the tray icon (Win32 through ctypes: no extra packages) ------------------
+if sys.platform == "win32":
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    LRESULT = ctypes.c_ssize_t
+    WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+    class WNDCLASSEXW(ctypes.Structure):
+        _fields_ = [("cbSize", wt.UINT), ("style", wt.UINT), ("lpfnWndProc", WNDPROC),
+                    ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                    ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                    ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH),
+                    ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR),
+                    ("hIconSm", wt.HICON)]
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    class NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT),
+                    ("uFlags", wt.UINT), ("uCallbackMessage", wt.UINT),
+                    ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128),
+                    ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                    ("szInfo", wt.WCHAR * 256), ("uVersion", wt.UINT),
+                    ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                    ("guidItem", GUID), ("hBalloonIcon", wt.HICON)]
+
+    class ICONINFO(ctypes.Structure):
+        _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD),
+                    ("hbmMask", wt.HBITMAP), ("hbmColor", wt.HBITMAP)]
+
+    class BITMAPINFOHEADER(ctypes.Structure):
+        _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                    ("biPlanes", wt.WORD), ("biBitCount", wt.WORD),
+                    ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                    ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                    ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+    user32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.DefWindowProcW.restype = LRESULT
+    user32.RegisterClassExW.argtypes = [ctypes.POINTER(WNDCLASSEXW)]
+    user32.RegisterClassExW.restype = wt.ATOM
+    user32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+                                       ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                       ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE,
+                                       wt.LPVOID]
+    user32.CreateWindowExW.restype = wt.HWND
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+    user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.DestroyWindow.argtypes = [wt.HWND]
+    user32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
+    user32.RegisterWindowMessageW.restype = wt.UINT
+    user32.CreatePopupMenu.restype = wt.HMENU
+    user32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+    user32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_int, wt.HWND, wt.LPVOID]
+    user32.DestroyMenu.argtypes = [wt.HMENU]
+    user32.SetForegroundWindow.argtypes = [wt.HWND]
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+    user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
+    user32.CreateIconIndirect.restype = wt.HICON
+    user32.DestroyIcon.argtypes = [wt.HICON]
+    shell32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
+    gdi32.CreateDIBSection.argtypes = [wt.HDC, ctypes.POINTER(BITMAPINFOHEADER), wt.UINT,
+                                       ctypes.POINTER(ctypes.c_void_p), wt.HANDLE,
+                                       wt.DWORD]
+    gdi32.CreateDIBSection.restype = wt.HBITMAP
+    gdi32.CreateBitmap.argtypes = [ctypes.c_int, ctypes.c_int, wt.UINT, wt.UINT,
+                                   ctypes.c_void_p]
+    gdi32.CreateBitmap.restype = wt.HBITMAP
+    gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
+    kernel32.GetModuleHandleW.restype = wt.HMODULE
+    kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
+    kernel32.CreateMutexW.restype = wt.HANDLE
+    user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    user32.FindWindowW.restype = wt.HWND
+
+    WM_DESTROY, WM_CLOSE, WM_COMMAND = 0x0002, 0x0010, 0x0111
+    WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
+    WM_TRAY, WM_REFRESH, WM_OPEN = 0x8001, 0x8002, 0x8003  # WM_APP + n; OPEN wp 1 = wizard
+    WM_BALLOON = 0x8004
+    NIN_BALLOONUSERCLICK = 0x0405  # WM_USER + 5: the balloon was clicked
+    NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
+    MF_STRING, MF_GRAYED, MF_CHECKED, MF_POPUP, MF_SEPARATOR = 0, 1, 8, 0x10, 0x800
+    TPM_RIGHTBUTTON, TPM_NONOTIFY, TPM_RETURNCMD = 0x2, 0x80, 0x100
+    ID_SETTINGS, ID_RECONNECT, ID_LOGIN, ID_QUIT, ID_INSTALL, ID_UPDATE, ID_T0 = (
+        10, 11, 12, 13, 14, 15, 20)
+
+    def make_icon(rgb):
+        """The 32 x 32 tray icon: clawd_rgba() as a Win32 icon."""
+        size = 32
+        px = clawd_rgba(size, rgb)
+        px[0::4], px[2::4] = px[2::4], px[0::4]  # RGBA -> BGRA
+        bmi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), size, -size, 1, 32)
+        bits = ctypes.c_void_p()
+        color = gdi32.CreateDIBSection(None, ctypes.byref(bmi), 0, ctypes.byref(bits),
+                                       None, 0)
+        ctypes.memmove(bits, bytes(px), len(px))
+        mask = gdi32.CreateBitmap(size, size, 1, 1, (ctypes.c_ubyte * (size * size // 8))())
+        icon = user32.CreateIconIndirect(ctypes.byref(ICONINFO(True, 0, 0, mask, color)))
+        gdi32.DeleteObject(color)
+        gdi32.DeleteObject(mask)
+        return icon
+
+    class Tray(threading.Thread):
+        """The icon, its tooltip and its menu, on a hidden window with its
+        own message loop (Win32 windows belong to the thread that made them).
+        Menu choices go to `commands` for the Tk thread, or run here."""
+
+        def __init__(self, commands):
+            super().__init__(daemon=True)
+            self.commands = commands
+            self.hwnd = None
+            self.icons = {"up": make_icon(ORANGE), "idle": make_icon(GREY),
+                          "down": make_icon(DARK)}
+            self.state, self.tip = "down", "iniciando..."
+            self.update_label = None  # menu item while an update is waiting
+            self._balloon = None      # (title, text) to show on the next refresh
+            self.taskbar_created = None  # messages arrive before run() sets it
+            self.ready = threading.Event()
+            self._proc = WNDPROC(self._wndproc)  # keep a reference: ctypes callback
+
+        def run(self):
+            hinst = kernel32.GetModuleHandleW(None)
+            wc = WNDCLASSEXW(ctypes.sizeof(WNDCLASSEXW), 0, self._proc, 0, 0, hinst,
+                             None, None, None, None, "ClaudeCydTray", None)
+            user32.RegisterClassExW(ctypes.byref(wc))
+            self.hwnd = user32.CreateWindowExW(0, "ClaudeCydTray", "Claude CYD", 0, 0, 0, 0,
+                                               0, None, None, hinst, None)
+            self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
+            self._notify(NIM_ADD)
+            self.ready.set()
+            msg = wt.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+
+        def _notify(self, op):
+            nid = NOTIFYICONDATAW()
+            nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+            nid.hWnd, nid.uID = self.hwnd, 1
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+            nid.uCallbackMessage = WM_TRAY
+            nid.hIcon = self.icons[self.state]
+            nid.szTip = ("Claude CYD: " + self.tip)[:127]
+            b, self._balloon = self._balloon, None
+            if b and op == NIM_MODIFY:
+                nid.uFlags |= NIF_INFO
+                nid.szInfoTitle, nid.szInfo = b[0][:63], b[1][:255]
+                nid.dwInfoFlags = 1  # NIIF_INFO
+            if not shell32.Shell_NotifyIconW(op, ctypes.byref(nid)) and op == NIM_ADD:
+                log("Shell_NotifyIcon(NIM_ADD) failed")
+
+        def set_status(self, state, tip):  # any thread
+            self.state, self.tip = state, tip
+            if self.hwnd:
+                user32.PostMessageW(self.hwnd, WM_REFRESH, 0, 0)
+
+        def balloon(self, title, text):  # any thread; a click on it -> "update"
+            self._balloon = (title, text)
+            if self.hwnd:
+                user32.PostMessageW(self.hwnd, WM_BALLOON, 0, 0)
+
+        def close(self):  # any thread
+            if self.hwnd:
+                user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+
+        def _wndproc(self, hwnd, msg, wp, lp):
+            try:
+                if msg == WM_TRAY:
+                    if lp == WM_RBUTTONUP:
+                        self._menu()
+                    elif lp in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                        self.commands.put("settings")
+                    elif lp == NIN_BALLOONUSERCLICK:
+                        self.commands.put("update")
+                    return 0
+                if msg in (WM_REFRESH, WM_BALLOON):
+                    self._notify(NIM_MODIFY)
+                    return 0
+                if msg == WM_OPEN:  # a second copy asked for a window
+                    self.commands.put("install" if wp == 1 else "settings")
+                    return 0
+                if msg == self.taskbar_created:  # Explorer restarted: icon again
+                    self._notify(NIM_ADD)
+                    return 0
+                if msg == WM_CLOSE:
+                    self._notify(NIM_DELETE)
+                    user32.DestroyWindow(hwnd)
+                    return 0
+                if msg == WM_DESTROY:
+                    user32.PostQuitMessage(0)
+                    return 0
+            except Exception:
+                log("tray: " + traceback.format_exc())
+            return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        def _menu(self):
+            cur = str(load_cfg().get("transport", "auto")).lower()
+            m, sub = user32.CreatePopupMenu(), user32.CreatePopupMenu()
+            user32.AppendMenuW(m, MF_STRING | MF_GRAYED, 0, "CYD: " + self.tip)
+            user32.AppendMenuW(m, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(m, MF_STRING, ID_SETTINGS, "Configurações...")
+            if self.update_label:
+                user32.AppendMenuW(m, MF_STRING, ID_UPDATE, self.update_label)
+            user32.AppendMenuW(m, MF_STRING, ID_INSTALL, "Instalar numa CYD nova...")
+            for i, (key, label) in enumerate(TRANSPORTS):
+                user32.AppendMenuW(sub, MF_STRING | (MF_CHECKED if cur == key else 0),
+                                   ID_T0 + i, label)
+            user32.AppendMenuW(m, MF_POPUP, sub, "Conexão")
+            user32.AppendMenuW(m, MF_STRING, ID_RECONNECT, "Reconectar")
+            user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if run_at_login() else 0),
+                               ID_LOGIN, "Iniciar com o Windows")
+            user32.AppendMenuW(m, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(m, MF_STRING, ID_QUIT, "Sair")
+            pt = wt.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            user32.SetForegroundWindow(self.hwnd)  # or the menu won't close on a click away
+            cmd = user32.TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+                                        pt.x, pt.y, 0, self.hwnd, None)
+            user32.PostMessageW(self.hwnd, 0, 0, 0)
+            user32.DestroyMenu(m)  # its submenu goes with it
+            if cmd == ID_SETTINGS:
+                self.commands.put("settings")
+            elif cmd == ID_INSTALL:
+                self.commands.put("install")
+            elif cmd == ID_UPDATE:
+                self.commands.put("update")
+            elif cmd == ID_RECONNECT:
+                threading.Thread(target=restart_bridge, daemon=True).start()
+            elif cmd == ID_LOGIN:
+                set_run_at_login(not run_at_login())
+            elif cmd == ID_QUIT:
+                self.commands.put("quit")
+            elif ID_T0 <= cmd < ID_T0 + len(TRANSPORTS):
+                save_cfg({"transport": TRANSPORTS[cmd - ID_T0][0]})
+                threading.Thread(target=restart_bridge, daemon=True).start()
+
+
+# ---- the settings window (tkinter, on the main thread) ------------------------
+class Settings:
+    def __init__(self, root, app):
+        import tkinter as tk
+        from tkinter import ttk
+        self.app, self.results = app, queue.Queue()
+        cfg = load_cfg()
+        w = self.win = tk.Toplevel(root)
+        w.title("Claude CYD")
+        w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        f = ttk.Frame(w, padding=14)
+        f.grid(sticky="nsew")
+        # the board: what it reports, its screen orientation, update / reinstall
+        board = ttk.LabelFrame(f, text="Placa conectada", padding=10)
+        board.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        self.status = tk.StringVar(value="...")
+        ttk.Label(board, textvariable=self.status, font=("Segoe UI", 10, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        self.details = tk.StringVar()
+        ttk.Label(board, textvariable=self.details, justify="left").grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
+        ttk.Label(board, text="Tela:").grid(row=2, column=0, sticky="nw")
+        self.rot, self.rot_known = tk.IntVar(value=1), False
+        rf = ttk.Frame(board)
+        rf.grid(row=2, column=1, sticky="w", padx=(6, 0))
+        for i, (v, label) in enumerate(ROTATIONS):
+            ttk.Radiobutton(rf, text=label, value=v, variable=self.rot).grid(
+                row=i, column=0, sticky="w")
+        ttk.Button(board, text="Aplicar", command=self.apply_rot).grid(
+            row=2, column=2, sticky="ne", padx=(10, 0))
+        self.board_msg = tk.StringVar()
+        ttk.Label(board, textvariable=self.board_msg, wraplength=380).grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        bb = ttk.Frame(board)
+        bb.grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Button(bb, text="Atualizar a CYD...",
+                   command=lambda: app.commands.put("update")).grid(row=0, column=0)
+        ttk.Button(bb, text="Resetar e reinstalar...",
+                   command=lambda: app.commands.put("reinstall")).grid(row=0, column=1,
+                                                                        padx=(6, 0))
+
+        con = ttk.LabelFrame(f, text="Conexão com a CYD", padding=10)
+        con.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.transport = tk.StringVar(value=str(cfg.get("transport", "auto")).lower())
+        for i, (key, label) in enumerate(TRANSPORTS):
+            ttk.Radiobutton(con, text=label, value=key, variable=self.transport).grid(
+                row=i, column=0, columnspan=2, sticky="w")
+        ttk.Label(con, text="Endereço na rede (opcional):").grid(row=3, column=0, sticky="w",
+                                                              pady=(8, 0))
+        self.device = tk.StringVar(value=str(cfg.get("device", "")))
+        ttk.Entry(con, textvariable=self.device, width=26).grid(row=3, column=1, sticky="w",
+                                                                pady=(8, 0), padx=(6, 0))
+
+        beh = ttk.LabelFrame(f, text="Comportamento", padding=10)
+        beh.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.open_sessions = tk.BooleanVar(value=cfg.get("open_sessions", True) is not False)
+        self.usage = tk.BooleanVar(value=cfg.get("usage", True) is not False)
+        self.tray = tk.BooleanVar(value=cfg.get("tray", True) is not False)
+        self.login = tk.BooleanVar(value=run_at_login())
+        for i, (var, label) in enumerate((
+                (self.open_sessions, "Ao tocar num agente, abrir a sessão no app do Claude"),
+                (self.usage, "Mostrar os limites de uso do plano na CYD"),
+                (self.tray, "Abrir este app sozinho quando o Claude for usado"),
+                (self.login, "Iniciar com o Windows"))):
+            ttk.Checkbutton(beh, text=label, variable=var).grid(row=i, column=0, sticky="w")
+
+        wifi = ttk.LabelFrame(f, text="WiFi da CYD (vai pelo cabo USB)", padding=10)
+        wifi.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.ssid, self.pw = tk.StringVar(), tk.StringVar()
+        ttk.Label(wifi, text="Rede:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(wifi, textvariable=self.ssid, width=26).grid(row=0, column=1, sticky="w",
+                                                              padx=(6, 0))
+        ttk.Label(wifi, text="Senha:").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(wifi, textvariable=self.pw, width=26, show="•").grid(
+            row=1, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
+        bw = ttk.Frame(wifi)
+        bw.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Button(bw, text="Enviar para a CYD", command=self.send_wifi).grid(row=0, column=0)
+        ttk.Button(bw, text="Desligar o WiFi", command=lambda: self.send_wifi(off=True)).grid(
+            row=0, column=1, padx=(6, 0))
+        self.wifi_msg = tk.StringVar()
+        ttk.Label(wifi, textvariable=self.wifi_msg, wraplength=330).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        tok = str(cfg.get("token", ""))
+        self.token_shown = False
+        self.token = tk.StringVar(value="•" * len(tok))
+        row = ttk.Frame(f)
+        row.grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Label(row, text="Token do PC:").grid(row=0, column=0)
+        ttk.Label(row, textvariable=self.token, font=("Consolas", 10)).grid(row=0, column=1,
+                                                                          padx=(6, 6))
+        ttk.Button(row, text="Mostrar", width=8,
+                   command=lambda: self.toggle_token(tok)).grid(row=0, column=2)
+
+        ttk.Button(f, text="Instalar numa CYD nova...",
+                   command=lambda: app.commands.put("install")).grid(
+            row=5, column=0, sticky="w", pady=(14, 0))
+        bar = ttk.Frame(f)
+        bar.grid(row=5, column=1, sticky="e", pady=(14, 0))
+        self.saved = tk.StringVar()
+        ttk.Label(bar, textvariable=self.saved).grid(row=0, column=0, padx=(0, 10))
+        ttk.Button(bar, text="Salvar", command=self.save).grid(row=0, column=1)
+        ttk.Button(bar, text="Fechar", command=self.close).grid(row=0, column=2, padx=(6, 0))
+        self.tick()
+        w.lift()
+        w.focus_force()
+
+    def toggle_token(self, tok):
+        self.token_shown = not self.token_shown
+        self.token.set(tok if self.token_shown else "•" * len(tok))
+
+    def tick(self):
+        st = self.app.last
+        _, text = status_text(st)
+        self.status.set("CYD " + text)
+        dev = board_info(st)
+        self.details.set(board_details(dev, self.app.update))
+        if dev and "rot" in dev and not self.rot_known:  # the board's, once
+            self.rot.set(dev["rot"])
+            self.rot_known = True
+        while not self.results.empty():
+            target, msg = self.results.get()
+            (self.board_msg if target == "board" else self.wifi_msg).set(msg)
+        self.win.after(1000, self.tick)
+
+    def apply_rot(self):
+        dev, rot = board_info(self.app.last), self.rot.get()
+        if not dev:
+            self.board_msg.set("A CYD não está conectada.")
+        elif "rot" not in dev:
+            self.board_msg.set("Esta placa ainda não troca a orientação: atualize a CYD "
+                               "primeiro (versão 1.1.0 ou mais nova).")
+        elif dev["rot"] == rot:
+            self.board_msg.set("A tela já está assim.")
+        else:
+            self.board_msg.set("Enviando...")
+
+            def go():
+                r = bridge_call("POST", "/orient", {"rot": rot})
+                self.results.put(("board", "A CYD está reiniciando %s." % ROT_NAME[rot]
+                                  if r and r[0] == 200 else
+                                  "Não deu: a CYD não respondeu (%s)." % (r[0] if r else "sem ponte")))
+
+            threading.Thread(target=go, daemon=True).start()
+
+    def save(self):
+        save_cfg({"transport": self.transport.get(),
+                  "device": self.device.get().strip() or None,
+                  "open_sessions": bool(self.open_sessions.get()),
+                  "usage": bool(self.usage.get()),
+                  "tray": bool(self.tray.get())})
+        try:
+            if bool(self.login.get()) != run_at_login():
+                set_run_at_login(bool(self.login.get()))
+        except OSError as e:
+            log("run key: %r" % e)
+        threading.Thread(target=restart_bridge, daemon=True).start()
+        self.saved.set("Salvo. Reconectando...")
+        self.win.after(4000, lambda: self.saved.set(""))
+
+    def send_wifi(self, off=False):
+        body = {"off": True} if off else {"ssid": self.ssid.get(), "pass": self.pw.get()}
+        self.wifi_msg.set("Enviando..." if not off else "Desligando...")
+
+        def go():
+            r = bridge_call("POST", "/wifi", body, timeout=40)
+            if r is None:
+                msg = "A ponte com o PC não respondeu."
+            elif r[0] == 200 and off:
+                msg = "WiFi da CYD desligado."
+            elif r[0] == 200:
+                ok = r[1].get("wifi") == "up"
+                msg = ("A CYD entrou na rede (IP %s)." % r[1].get("ip") if ok else
+                       "Senha salva, mas a CYD ainda não entrou: confira a rede e a senha.")
+            elif r[0] == 409:
+                msg = "Ligue a CYD pelo cabo USB para mandar a senha."
+            elif r[0] == 502:
+                msg = "A CYD não está conectada."
+            else:
+                msg = "Erro: %s" % (r[1].get("error") or r[0])
+            self.results.put(("wifi", msg))
+
+        threading.Thread(target=go, daemon=True).start()
+
+    def close(self):
+        self.app.settings = None
+        self.win.destroy()
+
+
+class Wizard:
+    """Installs the system on a new CYD (buddy_setup): find the board, confirm
+    it and the token, write it with progress, check it boots. With update=True
+    it brings an older board to this PC's version instead, keeping its token
+    and WiFi."""
+
+    def __init__(self, root, app, update=False, reinstall=False):
+        import tkinter as tk
+        from tkinter import ttk
+        import buddy_setup as bs
+        self.tk, self.ttk, self.bs, self.app = tk, ttk, bs, app
+        self.update_mode, self.reinstall = update, reinstall
+        self.q = queue.Queue()  # (kind, payload) from the worker threads
+        self.hold = None        # bs.UsbHold while the board's port is ours
+        self.busy = False
+        w = self.win = tk.Toplevel(root)
+        w.title("Atualizar a CYD" if update else
+                "Resetar e reinstalar a CYD" if reinstall else "Instalar numa CYD nova")
+        w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        self.body = ttk.Frame(w, padding=16)
+        self.body.grid(sticky="nsew")
+        self.page_find()
+        self.poll()
+        w.lift()
+        w.focus_force()
+
+    # -- small layout helpers --
+    def clear(self, title):
+        for c in self.body.winfo_children():
+            c.destroy()
+        self.ttk.Label(self.body, text=title, font=("Segoe UI", 13, "bold")).grid(
+            row=0, column=0, sticky="w", pady=(0, 8))
+        self.row = 1
+
+    def para(self, text, **kw):
+        lbl = self.ttk.Label(self.body, text=text, wraplength=400, justify="left", **kw)
+        lbl.grid(row=self.row, column=0, sticky="w", pady=(0, 8))
+        self.row += 1
+        return lbl
+
+    def buttons(self, *specs):
+        bar = self.ttk.Frame(self.body)
+        bar.grid(row=self.row, column=0, sticky="e", pady=(10, 0))
+        out = []
+        for i, (text, cmd) in enumerate(specs):
+            b = self.ttk.Button(bar, text=text, command=cmd)
+            b.grid(row=0, column=i, padx=(6 if i else 0, 0))
+            out.append(b)
+        self.row += 1
+        return out
+
+    # -- pages --
+    def page_find(self):
+        self.release()
+        if self.update_mode:
+            st = getattr(self.app, "last", None)
+            dev = (st[1].get("device") or {}) if st and st[0] == 200 else {}
+            upd = getattr(self.app, "update", None)
+            old = upd[0] if upd else (dev.get("ver") or "?")
+            new = self.bs.bundled_version() or "?"
+            self.clear("Atualizar a CYD")
+            self.para("A placa está na versão %s e este PC tem a %s. A atualização troca "
+                      "o firmware e o personagem (só o que mudou) e mantém o token, o WiFi "
+                      "e as estatísticas." % (old, new))
+            self.para("Ela precisa do cabo USB: ligue a CYD nele se estiver só no WiFi.",
+                      foreground="#666666")
+        elif self.reinstall:
+            self.clear("Resetar e reinstalar a CYD")
+            self.para("Apaga tudo na placa (WiFi, estatísticas e calibração do toque) e grava "
+                      "o sistema de novo, do zero, com o token deste PC. Serve para uma placa "
+                      "com problema ou para começar limpo. Ela precisa estar no cabo USB.")
+            self.para("Depois, o WiFi dela precisa ser configurado de novo.",
+                      foreground="#b3261e")
+        else:
+            self.clear("Instalar numa CYD nova")
+            self.para("Ligue a CYD nova no USB deste PC, com um cabo que passe dados. "
+                      "O assistente grava o sistema completo nela (firmware, personagem e "
+                      "o token deste PC) e ela já sai conversando com este computador.")
+            self.para("Isso apaga tudo o que estiver na placa.", foreground="#b3261e")
+        self.port = self.tk.StringVar()
+        self.combo = self.ttk.Combobox(self.body, textvariable=self.port, state="readonly",
+                                       width=46)
+        self.combo.grid(row=self.row, column=0, sticky="w")
+        self.row += 1
+        self.found = self.para("procurando...")
+        gone = self.bs.missing_images()
+        if gone:
+            self.para("Faltam as imagens do firmware (%s) em %s. Rode o "
+                      "atualizar_buddy_pc.py de novo." % (", ".join(gone), self.bs.FW_DIR),
+                      foreground="#b3261e")
+        _, self.next_btn = self.buttons(("Cancelar", self.close),
+                                        ("Avançar", self.page_confirm))
+        self.next_btn.state(["disabled"])
+        self.scan(bool(gone))
+
+    def scan(self, blocked):
+        if not self.win.winfo_exists() or not hasattr(self, "combo") \
+                or not self.combo.winfo_exists():
+            return
+        boards = self.bs.find_boards()
+        self.ports = {"%s  ·  %s" % b: b[0] for b in boards}
+        self.combo["values"] = list(self.ports)
+        if self.port.get() not in self.ports:
+            self.port.set(next(iter(self.ports), ""))
+        self.found.configure(text=("%d placa(s) no USB" % len(boards)) if boards else
+                             "Nenhuma CYD no USB: confira o cabo (de dados) e a porta.")
+        self.next_btn.state(["!disabled"] if boards and not blocked else ["disabled"])
+        self.win.after(2000, lambda: self.scan(blocked))
+
+    def page_confirm(self):
+        port = self.ports.get(self.port.get())
+        if not port:
+            return
+        self.clear("Confirmar a placa")
+        self.info = self.para("Lendo a placa em %s..." % port)
+        self.token_mode = self.tk.StringVar(value="pc")
+        dev = board_info(getattr(self.app, "last", None))
+        self.rot = self.tk.IntVar(value=dev.get("rot", 1) if dev.get("rot") in ROT_NAME else 1)
+        if not self.update_mode:  # an update keeps the board's token and orientation
+            self.ttk.Label(self.body, text="Como a tela vai ficar?",
+                           font=("Segoe UI", 9, "bold")).grid(row=self.row, column=0,
+                                                              sticky="w", pady=(4, 0))
+            self.row += 1
+            for v, label in ROTATIONS:
+                self.ttk.Radiobutton(self.body, text=label, value=v,
+                                     variable=self.rot).grid(row=self.row, column=0, sticky="w")
+                self.row += 1
+            self.ttk.Label(self.body, text="Token", font=("Segoe UI", 9, "bold")).grid(
+                row=self.row, column=0, sticky="w", pady=(8, 0))
+            self.row += 1
+            self.ttk.Radiobutton(self.body, text="Usar o token deste PC (recomendado)",
+                                 value="pc", variable=self.token_mode).grid(
+                row=self.row, column=0, sticky="w")
+            self.ttk.Radiobutton(self.body, text="Criar um token novo para esta placa "
+                                 "(este PC passa a falar só com ela)", value="new",
+                                 variable=self.token_mode).grid(row=self.row + 1, column=0,
+                                                                sticky="w")
+            self.row += 2
+        _, self.go_btn = self.buttons(("Voltar", self.page_find),
+                                      ("Atualizar" if self.update_mode else "Instalar",
+                                       self.page_flash))
+        self.go_btn.state(["disabled"])
+        self.port_now, self.mac = port, None
+
+        def read():
+            try:
+                if not self.hold:  # the bridge lets go of the port first
+                    self.hold = self.bs.UsbHold().__enter__()
+                self.q.put(("mac", self.bs.read_mac(port)))
+            except Exception as e:
+                self.q.put(("mac", (None, str(e))))
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def page_flash(self):
+        tok = (self.bs.new_token() if self.token_mode.get() == "new"
+               else load_cfg().get("token") or self.bs.new_token())
+        self.clear("Atualizando" if self.update_mode else "Instalando")
+        self.step = self.para("preparando...")
+        self.bar = self.ttk.Progressbar(self.body, length=400, maximum=100)
+        self.bar.grid(row=self.row, column=0, sticky="w")
+        self.row += 1
+        self.logbox = self.tk.Text(self.body, width=54, height=7, font=("Consolas", 9),
+                                   relief="flat", background="#f3f3f3")
+        self.logbox.grid(row=self.row, column=0, sticky="w", pady=(10, 0))
+        self.row += 1
+        self.para("Leva uns 5 minutos. Não tire o cabo.", foreground="#666666")
+        self.busy = True
+        port, mac, rot = self.port_now, self.mac, self.rot.get()
+
+        def go():
+            prog = lambda i, n, label, pct: self.q.put(("prog", (i, n, label, pct)))
+            say = lambda s: self.q.put(("log", s))
+            try:
+                if self.update_mode:
+                    self.bs.update(port, mac, prog, say)
+                else:
+                    self.bs.install(port, tok, mac, prog, say, rot=rot)
+                    if load_cfg().get("token") != tok:  # before the bridge comes back
+                        save_cfg({"token": tok})
+                self.q.put(("done", None))
+            except Exception as e:
+                self.q.put(("fail", str(e)))
+            finally:
+                self.release()
+
+        threading.Thread(target=go, daemon=True).start()
+
+    def page_done(self, error):
+        self.busy = False
+        if error is None and self.update_mode:
+            self.clear("Pronto!")
+            self.para("A CYD foi atualizada para a versão %s e já voltou a conversar com "
+                      "este PC." % (self.bs.bundled_version() or "nova"))
+            self.buttons(("Concluir", self.close))
+        elif error is None:
+            self.clear("Pronto!")
+            self.para("A CYD está instalada, com a tela %s, e já conversa com este PC pelo "
+                      "cabo. Para usar sem cabo, configure o WiFi dela."
+                      % ROT_NAME[self.rot.get()])
+            self.buttons(("Configurar o WiFi...", lambda: (self.app.commands.put("settings"),
+                                                           self.close())),
+                         ("Concluir", self.close))
+        else:
+            self.clear("Não deu certo")
+            self.para(error)
+            self.para("A placa não estraga com isso: dá para tentar de novo.",
+                      foreground="#666666")
+            self.buttons(("Fechar", self.close), ("Tentar de novo", self.page_find))
+
+    def poll(self):
+        if not self.win.winfo_exists():
+            return
+        while not self.q.empty():
+            kind, v = self.q.get()
+            if kind == "mac":
+                mac, size = v
+                if mac:
+                    self.mac = mac
+                    self.info.configure(text="Placa ESP32 em %s · MAC %s · memória %s"
+                                        % (self.port_now, mac, size))
+                    self.go_btn.state(["!disabled"])
+                else:
+                    self.info.configure(text="Não consegui falar com a placa. Tire e ligue o "
+                                        "cabo; se não der, segure o botão BOOT ao ligar.",
+                                        foreground="#b3261e")
+            elif kind == "prog":
+                i, n, label, pct = v
+                self.bar["value"] = min(100, (i * 100 + pct) / n)
+                self.step.configure(text="%d de %d · %s · %d%%" % (min(i + 1, n), n, label, pct)
+                                    if i < n else "conferindo se a placa liga...")
+            elif kind == "log":
+                self.logbox.insert("end", v + "\n")
+                self.logbox.see("end")
+            elif kind == "done":
+                self.page_done(None)
+            elif kind == "fail":
+                self.page_done(v)
+        self.win.after(150, self.poll)
+
+    def release(self):
+        h, self.hold = self.hold, None
+        if h:
+            h.__exit__(None, None, None)
+
+    def close(self):
+        if self.busy:
+            return  # mid-write: the board would be left half written
+        threading.Thread(target=self.release, daemon=True).start()
+        self.app.wizard = None
+        self.win.destroy()
+
+
+class App:
+    def __init__(self):
+        self.commands = queue.Queue()
+        self.last = None
+        self.settings = None
+        self.wizard = None
+        self.update = None    # (board version, bundled version) while one is due
+        self.notified = None  # (mac, version) the balloon was shown for
+        self.tray = Tray(self.commands)
+        self.sup = Supervisor(self.on_status)
+
+    def on_status(self, st):
+        """Icon + tooltip, and the update offer: a board reporting an older
+        version than the images this PC carries (or none: firmware from before
+        versions) gets a balloon once, and a menu item until it is updated."""
+        import buddy_setup as bs
+        self.last = st
+        state, tip = status_text(st)
+        dev = (st[1].get("device") or {}) if state == "up" else {}
+        new = bs.bundled_version()
+        self.update = ((dev.get("ver") or "sem versão", new)
+                       if dev and bs.is_older(dev.get("ver"), new) else None)
+        self.tray.update_label = ("Atualizar a CYD para a versão %s..." % new
+                                  if self.update else None)
+        if self.update:
+            tip += " · nova versão %s" % new
+            key = (dev.get("mac"), dev.get("ver"))
+            if key != self.notified:
+                self.notified = key
+                self.tray.balloon("Nova versão para a CYD",
+                                  "A placa está na versão %s e a %s já está neste PC. "
+                                  "Clique aqui para atualizar (o token e o WiFi ficam)."
+                                  % self.update)
+        self.tray.set_status(state, tip)
+
+    def run(self):
+        import tkinter as tk
+        self.tray.start()
+        self.tray.ready.wait(5)
+        self.sup.start()
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            if not os.path.isfile(ICON):
+                write_icon(ICON)
+            root.iconbitmap(default=ICON)  # every window of the app: Clawd
+        except Exception as e:
+            log("icon: %r" % e)
+
+        def pump():
+            while not self.commands.empty():
+                cmd = self.commands.get()
+                if cmd == "settings":
+                    if self.settings:
+                        self.settings.win.deiconify()
+                        self.settings.win.lift()
+                    else:
+                        self.settings = Settings(root, self)
+                elif cmd in ("install", "update", "reinstall"):
+                    if self.wizard:
+                        self.wizard.win.lift()
+                    else:
+                        self.wizard = Wizard(root, self, update=cmd == "update",
+                                             reinstall=cmd == "reinstall")
+                elif cmd == "quit":
+                    self.sup.stopped.set()
+                    restart_bridge()  # "Sair" stops the bridge too (frees the USB port)
+                    self.tray.close()
+                    root.after(300, root.destroy)
+                    return
+            root.after(200, pump)
+
+        root.after(200, pump)
+        root.mainloop()
+
+
+def main(argv=None):
+    """`buddy_tray.py [--settings | --install]`: opens the settings window or
+    the new-CYD wizard (in the copy already running, if there is one)."""
+    argv = sys.argv[1:] if argv is None else argv
+    if sys.platform != "win32":
+        print("buddy_tray: Windows only")
+        return 1
+    kernel32.CreateMutexW(None, False, "Local\\ClaudeCydTray")
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: one is running
+        hwnd = user32.FindWindowW("ClaudeCydTray", None)
+        if hwnd and ("--settings" in argv or "--install" in argv):
+            user32.PostMessageW(hwnd, WM_OPEN, 1 if "--install" in argv else 0, 0)
+        return 0
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp settings window
+    except Exception:
+        pass
+    try:
+        app = App()
+        if "--settings" in argv:
+            app.commands.put("settings")
+        if "--install" in argv:
+            app.commands.put("install")
+        app.run()
+    except Exception:
+        log(traceback.format_exc())
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -10,9 +10,10 @@ TFT_eSPI &tft() { return g_disp->tft(); }
 
 void gtextC(TFT_eSPI &c, const char *s, int x, int y, const GFXfont *f,
             uint16_t fg, uint16_t bg, uint8_t datum) {
+  (void)bg; // see text.h: drawn transparent, over a background already painted
   c.setFreeFont(f);
   c.setTextDatum(datum);
-  c.setTextColor(fg, bg);
+  c.setTextColor(fg, fg);
   c.drawString(s, x, y);
 }
 
@@ -24,6 +25,19 @@ void gtext(const char *s, int x, int y, const GFXfont *f, uint16_t fg,
 int textW(const char *s, const GFXfont *f) {
   tft().setFreeFont(f);
   return tft().textWidth(s);
+}
+
+int capMid(const GFXfont *f, int y) {
+  const GFXglyph &a = f->glyph['A' - f->first];
+  return y - (a.yOffset + (a.height - 1) / 2);
+}
+
+const GFXfont *fitFont(const char *s, int maxW, const GFXfont *const *fonts,
+                       int n) {
+  for (int i = 0; i < n - 1; i++)
+    if (textW(s, fonts[i]) <= maxW)
+      return fonts[i];
+  return fonts[n - 1];
 }
 
 // Fit s into maxW px, trimming it and adding "..." when it doesn't (one rule for
@@ -39,6 +53,9 @@ static const char *clampEllipsis(const char *s, const GFXfont *f, int maxW,
   if (len + 4 > n)
     len = n - 4; // leave room for "..." + NUL
   for (; len > 1; len--) {
+    // never cut inside a UTF-8 sequence (accented letters are 2 bytes)
+    while (len > 1 && ((uint8_t)buf[len] & 0xC0) == 0x80)
+      len--;
     memcpy(buf + len, "...", 4);
     if (textW(buf, f) <= maxW)
       return buf;
@@ -66,18 +83,25 @@ void blitText(int rx, int ry, int w, int h, const char *s, int tx, int ty,
   const char *str = clampEllipsis(s, f, maxW, buf, sizeof(buf));
   TFT_eSprite spr(&tft());
   spr.setColorDepth(16);
-  if (!spr.createSprite(w, h)) {
-    // not enough heap for the sprite -> fall back to direct erase+draw (may flicker)
+  // The cell in one sprite; short of a big enough block (WiFi up, fragmented
+  // leave little), in bands of 1/2, 1/4... its height, the text drawn clipped
+  // into each -- still one pass per band, so still no flicker.
+  int band = h;
+  while (band >= 4 && !spr.createSprite(w, band))
+    band /= 2;
+  if (band < 4) { // no heap at all: direct erase + draw (may flicker)
     tft().fillRect(rx, ry, w, h, bg);
     gtext(str, tx, ty, f, fg, bg, datum);
     return;
   }
-  spr.fillSprite(bg);
   spr.setFreeFont(f);
   spr.setTextDatum(datum);
-  spr.setTextColor(fg, bg);
-  spr.drawString(str, tx - rx, ty - ry); // translate anchor into sprite space
-  spr.pushSprite(rx, ry);
+  spr.setTextColor(fg, fg); // transparent: the sprite is already bg
+  for (int y = 0; y < h; y += band) {
+    spr.fillSprite(bg);
+    spr.drawString(str, tx - rx, ty - ry - y); // anchor in this band's space
+    spr.pushSprite(rx, ry + y, 0, 0, w, min(band, h - y));
+  }
   spr.deleteSprite();
 }
 

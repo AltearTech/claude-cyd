@@ -1,0 +1,108 @@
+"""Tests for the tray app's settings and bridge helpers (no window is opened).
+Run: python -m unittest test_buddy_tray"""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+import buddy_tray as bt
+
+
+class TestTrayHelpers(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.cfg = os.path.join(self.dir, "buddy.json")
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            json.dump({"token": "sekrit", "python": "x", "device": "10.0.0.9"}, f)
+
+    def test_save_merges_and_removes_keys(self):
+        bt.save_cfg({"transport": "wifi", "device": None, "usage": False}, self.cfg)
+        self.assertEqual(bt.load_cfg(self.cfg),
+                         {"token": "sekrit", "python": "x", "transport": "wifi",
+                          "usage": False})
+        self.assertEqual(os.listdir(self.dir), ["buddy.json"])  # no temp left over
+
+    def test_windowless_python(self):
+        exe = os.path.join(self.dir, "python.exe")
+        open(exe, "w").close()
+        self.assertEqual(bt.windowless(exe), exe)
+        open(os.path.join(self.dir, "pythonw.exe"), "w").close()
+        self.assertEqual(bt.windowless(exe), os.path.join(self.dir, "pythonw.exe"))
+        self.assertEqual(bt.bridge_python({"python": exe}),
+                         os.path.join(self.dir, "pythonw.exe"))
+
+    def test_status_text(self):
+        self.assertEqual(bt.status_text(None)[0], "down")
+        self.assertEqual(bt.status_text((200, {"connected": False}))[0], "idle")
+        self.assertEqual(bt.status_text((200, {"connected": True, "link": "WiFi",
+                                               "device": {"ip": "192.168.1.57"}})),
+                         ("up", "conectada por WiFi · 192.168.1.57"))
+
+    def test_icon_file_holds_every_size_as_png(self):
+        path = os.path.join(self.dir, "c.ico")
+        bt.write_icon(path, sizes=(16, 32, 256))
+        data = open(path, "rb").read()
+        self.assertEqual(data[:6], b"\x00\x00\x01\x00\x03\x00")  # icon, 3 images
+        for k, n in enumerate((16, 32, 0)):  # 256 is stored as 0
+            w, h, _, _, planes, bpp, size, off = bt.struct.unpack(
+                "<BBBBHHII", data[6 + 16 * k:22 + 16 * k])
+            self.assertEqual((w, h, planes, bpp), (n, n, 1, 32))
+            self.assertEqual(data[off:off + 8], b"\x89PNG\r\n\x1a\n")
+        px = bt.clawd_rgba(32, bt.ORANGE)
+        self.assertIn(bytes(bt.ORANGE) + b"\xff", bytes(px))  # Clawd is there
+        self.assertEqual(px[3], 0)  # the tile's rounded corner stays clear
+
+    def test_older_board_gets_one_balloon_and_a_menu_item(self):
+        from unittest import mock
+        import buddy_setup as bs
+        calls = []
+        tray = type("T", (), {"update_label": None})()
+        tray.balloon = lambda title, text: calls.append(text)
+        tray.set_status = lambda state, tip: calls.append(tip)
+        app = bt.App.__new__(bt.App)
+        app.tray, app.notified, app.update = tray, None, None
+        old = (200, {"connected": True, "link": "USB",
+                     "device": {"ver": "0.9.0", "mac": "20:9b:a9:93:c5:54"}})
+        with mock.patch.object(bs, "bundled_version", return_value="1.0.0"):
+            app.on_status(old)
+            app.on_status(old)  # the next poll: no second balloon
+            self.assertEqual(app.update, ("0.9.0", "1.0.0"))
+            self.assertIn("1.0.0", tray.update_label)
+            self.assertEqual(sum("Clique aqui" in c for c in calls), 1)
+            app.on_status((200, {"connected": True, "link": "USB",
+                                 "device": {"ver": "1.0.0", "mac": "20:9b:a9:93:c5:54"}}))
+            self.assertIsNone(app.update)
+            self.assertIsNone(tray.update_label)
+
+    def test_board_details(self):
+        from unittest import mock
+        import buddy_setup as bs
+        self.assertEqual(bt.board_info((200, {"connected": False, "device": {"ver": "1"}})), {})
+        dev = {"mac": "20:9b:a9:93:c5:54", "ver": "1.1.0", "rot": 0, "wifi": "up",
+               "ip": "192.168.1.57", "heap": 167936}
+        self.assertEqual(bt.board_info((200, {"connected": True, "device": dev})), dev)
+        with mock.patch.object(bs, "bundled_version", return_value="1.2.0"):
+            txt = bt.board_details(dev, ("1.1.0", "1.2.0"))
+            old = bt.board_details({"wifi": "off"})
+        self.assertIn("MAC 20:9b:a9:93:c5:54 · versão 1.1.0 · tela em pé", txt)
+        self.assertIn("WiFi 192.168.1.57 · RAM livre 164 KB · firmware neste PC: 1.2.0", txt)
+        self.assertIn("Nova versão 1.2.0", txt)
+        self.assertIn("versão antiga, sem número", old)
+        self.assertIn("WiFi desligado", old)
+        self.assertIn("Ligue a CYD", bt.board_details({}))
+
+    def test_bridge_call_without_a_bridge_is_none(self):
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            json.dump({"token": "t", "port": 1}, f)  # nothing listens on port 1
+        orig = bt.CFG
+        bt.CFG = self.cfg
+        try:
+            self.assertIsNone(bt.bridge_call("GET", "/", timeout=1))
+        finally:
+            bt.CFG = orig
+
+
+if __name__ == "__main__":
+    unittest.main()

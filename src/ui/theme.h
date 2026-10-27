@@ -2,30 +2,24 @@
 #include <TFT_eSPI.h>
 #include <stdint.h>
 
-// Palette (RGB565). Coral = Anthropic accent (#D97757). The character art is
-// warmed on-screen by render::tintColor (R x1.06, B x0.85); the raw #D97757
-// reads pinker than that, so the UI accent uses the SAME-tinted coral (~#E6774A)
-// so headline/number text matches the Clawd you actually see. (raw was 0xDBAA)
-#define C_CORAL 0xE3A8
-#define C_TEXT TFT_WHITE
-#define C_MUTED 0x8C71
-#define C_OK 0x256C   // refined green
-#define C_NO 0xC1C5   // muted red
-#define C_FACE 0x2966 // neutral button face (dark slate)
-#define C_CARD 0x10A3 // info-card fill (very dark slate)
-
-namespace ui {
-// One indirection over the card colors so the same page renderer can draw to
-// the screen (real RGB565) or into a 4bpp snapshot sprite, where TFT_eSPI
-// treats draw colors as palette indices 0..15 (see screens/card_slide.cpp).
-struct CardPal {
-  uint16_t black, card, text, coral, muted, no, divider, amber, barOld;
-};
-static const CardPal PAL_RGB = {0x0000, C_CARD, C_TEXT, C_CORAL, C_MUTED,
-                                C_NO,   0x2945, 0xFD20, 0x71C4};
-static const CardPal PAL_IDX = {0, 1, 2, 3, 4, 5, 6, 7, 8};
-// index -> RGB565 for TFT_eSprite::createPalette; order matches PAL_IDX
-static const uint16_t CARD_PALETTE[16] = {
-    0x0000, C_CARD, C_TEXT, C_CORAL, C_MUTED, C_NO, 0x2945, 0xFD20, 0x71C4,
-    0,      0,      0,      0,       0,       0,    0};
-} // namespace ui
+// Palette (RGB565), "black + Claude orange": a black page, near-black cards
+// with a dark rim, and the Claude orange only on what is live (a working
+// agent, the state label, the main button, the gauges). Coral = Anthropic's
+// accent (#D97757) warmed to match the on-screen Clawd art (render::tintColor
+// R x1.06, B x0.85), so the UI orange and the character read as one color.
+#define C_CORAL 0xE3A8 // #E67541
+#define C_TEXT 0xF7BE  // #F5F5F5
+#define C_MUTED 0x9CD3 // #9A9A9A secondary text (7.4:1 on black)
+#define C_DIM 0x6B4D   // #6B6B6B hints that may fade (never essential text)
+#define C_IDLE 0x4A49  // #4A4A4A an idle agent's mascot
+#define C_NAME_IDLE 0xBDF7 // #BDBDBD an idle agent's name
+#define C_BG 0x0000    // page
+// cards are black too: on this TN panel near-black greys turn light lilac seen
+// from below, while true black stays black at any angle
+#define C_CARD 0x0000
+#define C_EDGE 0x2965  // #2E2E2E card rim
+#define C_LINE 0x18E3  // #1F1F1F dividers; Clawd's shadow
+#define C_TRACK 0x2124 // #262626 a gauge's empty track
+#define C_BTN 0x632C   // #666666 secondary button rim (3.7:1 on black)
+#define C_NO 0xFB4D    // #FF6B6B deny / power off (outline + text)
+#define C_AMBER 0xFD20 // #FFA500 a limit getting close

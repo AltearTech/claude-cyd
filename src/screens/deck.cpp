@@ -1,0 +1,256 @@
+#include "deck.h"
+#include "layout.h"
+#include "net/hub.h"
+#include "ui/text.h"
+#include "ui/theme.h"
+
+namespace screens {
+
+ui::Rect deckHomeBtn, deckNextBtn; // set by deckLayout()
+
+// the grid under the header, above the bottom bar: 3 x 2 tiles of 100 x 74
+// lying down, 2 x 3 of 113 x 74 standing
+static int TILE_W = 100, COLS = 3;
+static const int TILE_H = 74, GRID_X = 4, GAP_X = 6, GAP_Y = 6;
+static void deckLayout() {
+  int W = ui::tft().width(), barY = ui::tft().height() - 44;
+  bool land = ui::landscape();
+  TILE_W = land ? 100 : 113;
+  COLS = land ? 3 : 2;
+  deckHomeBtn = {GRID_X, barY, W - 2 * GRID_X, 40};
+  int nw = (W - 2 * GRID_X - GAP_X) / 2; // "Próx" takes the right half
+  deckNextBtn = {W - GRID_X - nw, barY, nw, 40};
+}
+// Clawd in a tile: 36 x 21 at y 6; slid left when subagents stand beside him
+static const int S = 3, MASCOT_Y = 6;
+static int mascotX(const net::Project &p) {
+  return (TILE_W - 12 * S) / 2 - (p.agents ? 6 : 0);
+}
+// the animated box around a hopping Clawd (tile coords, see animateDeck)
+static const int BOX_H = 28;
+static const int BOB[4] = {0, -2, -3, -2};
+
+static bool live(const net::Project &p) { return p.working || p.waiting; }
+
+int deckPages() {
+  int n = net::hub.state().projN;
+  return n == 0 ? 1 : (n + DECK_PER_PAGE - 1) / DECK_PER_PAGE;
+}
+
+static void tileXY(int i, int &x, int &y) {
+  x = GRID_X + (i % COLS) * (TILE_W + GAP_X);
+  y = CONTENT_Y + (i / COLS) * (TILE_H + GAP_Y);
+}
+
+// A name that doesn't fit keeps its head and tail ("clau...-cyd"), which
+// tells projects apart better than a cut end; cuts land on UTF-8 boundaries.
+static String fitName(const String &s, int maxW) {
+  if (ui::textW(s.c_str(), &VT25) <= maxW)
+    return s;
+  int n = s.length();
+  for (int keep = n - 1; keep > 1; keep--) {
+    int head = (keep + 1) / 2, tail = keep - head;
+    while (head > 0 && (s[head] & 0xC0) == 0x80)
+      head--;
+    int from = n - tail;
+    while (from < n && (s[from] & 0xC0) == 0x80)
+      from++;
+    String t = s.substring(0, head) + "..." + s.substring(from);
+    if (ui::textW(t.c_str(), &VT25) <= maxW)
+      return t;
+  }
+  return "...";
+}
+
+// the "!" bubble of an agent waiting for you; drawn or erased (blinking)
+static void drawBubble(TFT_eSPI &c, int x, int y, bool on) {
+  c.fillRoundRect(x, y, 14, 14, 3, on ? C_TEXT : C_CARD);
+  if (on)
+    ui::gtextC(c, "!", x + 7, ui::capMid(&Silk16, y + 7), &Silk16, C_BG, C_TEXT,
+               C_BASELINE);
+}
+
+// One tile into its sprite: a rim in orange while the agent is live, Clawd
+// (orange / grey), its subagents as small Clawds beside him, the project name
+// and what it is doing. The sprite may hold only a band of the tile, starting
+// at tile row `oy` (drawing outside it is clipped).
+static void drawTile(TFT_eSprite &c, const net::Project &p, int oy) {
+  bool on = live(p);
+  c.fillSprite(C_BG);
+  ui::drawPanel(c, 0, -oy, TILE_W, TILE_H, 8, C_CARD, on ? C_CORAL : C_EDGE);
+  int mx = mascotX(p);
+  ui::drawMascot(c, mx, MASCOT_Y - oy, S, on ? C_CORAL : C_IDLE);
+  for (int a = 0; a < p.agents && a < 2; a++) // up to two small subagents
+    ui::drawMascot(c, mx + 40 + a * 14, MASCOT_Y + 14 - oy, 1,
+                   on ? C_CORAL : C_IDLE);
+  if (p.sessions > 1) {
+    char k[8];
+    snprintf(k, sizeof(k), "×%u", (unsigned)p.sessions);
+    ui::gtextC(c, k, 6, 20 - oy, &VT25, C_MUTED, C_CARD, L_BASELINE);
+  }
+  if (p.waiting && !p.working)
+    drawBubble(c, mx + 40, 3 - oy, true);
+  int tw = TILE_W - 2; // between the rims: 9 / 11 letters of VT25 (12 of VT20)
+  // two lines by baseline: name capitals 33..46, then the activity (VT25
+  // capitals 54..67 in a 113 px tile, VT20 56..66 in a 100 px one so
+  // "trabalhando" fits; descenders end inside the 74 px tile)
+  ui::gtextC(c, fitName(p.name, tw).c_str(), TILE_W / 2, 46 - oy, &VT25,
+             on ? C_TEXT : C_NAME_IDLE, C_CARD, C_BASELINE);
+  uint16_t col = p.working ? C_CORAL : (p.waiting ? C_TEXT : C_MUTED);
+  bool narrow = TILE_W < 110;
+  ui::gtextClampC(c, p.act.c_str(), TILE_W / 2, (narrow ? 66 : 67) - oy,
+                  narrow ? &VT20 : &VT25, col, C_CARD, C_BASELINE, tw);
+}
+
+static void drawBottomBar(TFT_eSPI &t, bool hasNext) {
+  t.fillRect(0, deckHomeBtn.y - 4, t.width(), t.height() - deckHomeBtn.y + 4, C_BG);
+  deckHomeBtn.w = hasNext ? deckNextBtn.w : t.width() - 2 * GRID_X;
+  ui::drawButton(deckHomeBtn, "Métricas", C_BG);
+  if (!hasNext)
+    return;
+  const ui::Rect &n = deckNextBtn;
+  ui::drawButton(n, "Próx", C_BG, C_CORAL, C_CORAL);
+  int ax = n.x + n.w / 2 + 34, ay = n.y + n.h / 2; // an arrow after the label
+  t.fillTriangle(ax, ay - 6, ax, ay + 6, ax + 7, ay, C_CORAL);
+}
+
+void renderDeck(int page, bool full) {
+  TFT_eSPI &t = ui::tft();
+  net::AppState &s = net::hub.state();
+  int W = t.width(), pages = deckPages();
+  if (!deckHomeBtn.w)
+    deckLayout();
+  // the header's right side: "sem PC" in orange while no bridge is attached
+  // (tapping the header opens the connection setup), else pages / count
+  char note[16];
+  if (!s.linkUp)
+    snprintf(note, sizeof(note), "sem PC");
+  else if (pages > 1)
+    snprintf(note, sizeof(note), "%d/%d", page + 1, pages);
+  else
+    snprintf(note, sizeof(note), "%u %s", (unsigned)s.projN,
+             s.projN == 1 ? "ativo" : "ativos");
+  uint16_t noteCol = s.linkUp ? C_MUTED : C_CORAL;
+  if (full) {
+    t.fillScreen(C_BG);
+    drawHeader("Agentes", note, noteCol);
+    drawBottomBar(t, pages > 1);
+  } else {
+    ui::blitText(W - 110, 2, 102, 26, note, W - 10, 22, &VT25, noteCol, C_BG,
+                 R_BASELINE, 100);
+  }
+  static int shownPages = 0;
+  if (!full && pages != shownPages)
+    drawBottomBar(t, pages > 1); // "Próx" comes and goes with page 2
+  shownPages = pages;
+  // the empty picture spans the gaps between tiles, which a tile refresh never
+  // paints: wipe it once when the first project arrives
+  static bool shownEmpty = false;
+  if (!full && shownEmpty && s.projN > 0)
+    t.fillRect(0, CONTENT_Y, W, deckHomeBtn.y - 4 - CONTENT_Y, C_BG);
+  shownEmpty = s.projN == 0;
+
+  // The project list changes on nearly every hook event (token counts, ages),
+  // but a tile shows only a few fields: repaint just the tiles whose picture
+  // changes -- redrawing all six on each event kept the loop (and so the
+  // touch) busy while Claude worked. "-" = repaint whatever comes.
+  static String shownSig[DECK_PER_PAGE];
+  static int shownSigPage = -1;
+  if (full || page != shownSigPage || s.projN == 0)
+    for (String &g : shownSig)
+      g = "-";
+  shownSigPage = page;
+
+  if (s.projN == 0) {
+    int dy = ui::landscape() ? 0 : 40; // standing has 80 px more to centre in
+    t.fillRect(0, CONTENT_Y, W, deckHomeBtn.y - 6 - CONTENT_Y, C_BG);
+    ui::drawMascot(t, (W - 72) / 2, 56 + dy, 6, C_IDLE);
+    t.fillRect(W / 2 - 26, 102 + dy, 52, 3, C_LINE); // his shadow
+    ui::gtext("z", W / 2 + 40, 62 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
+    ui::gtext("z", W / 2 + 52, 50 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
+    ui::gtext("Nenhum agente", W / 2, ui::capMid(&Silk16, 132 + dy), &Silk16,
+              C_NAME_IDLE, C_BG, C_BASELINE);
+    ui::gtext("abra o Claude Code", W / 2, ui::capMid(&VT25, 160 + dy), &VT25,
+              C_MUTED, C_BG, C_BASELINE);
+    return;
+  }
+  TFT_eSprite spr(&t); // the concrete type: its own pushImage/fill, not the screen's
+  spr.setColorDepth(16);
+  int band = 0;
+  for (int i = 0; i < DECK_PER_PAGE; i++) {
+    int k = page * DECK_PER_PAGE + i, x, y;
+    tileXY(i, x, y);
+    String sig;
+    if (k < s.projN) {
+      const net::Project &p = s.proj[k];
+      sig = p.name + '\n' + p.act + '\n' + p.sessions + '\n' + min((int)p.agents, 2) +
+            '\n' + p.working + '\n' + p.waiting;
+    }
+    if (sig == shownSig[i])
+      continue;
+    shownSig[i] = sig;
+    if (k >= s.projN) {
+      t.fillRect(x, y, TILE_W, TILE_H, C_BG); // empty slot
+      continue;
+    }
+    // A whole tile is 17 KB; short of such a block, bands of 1/2, 1/4 of it
+    // (each still one pass, no flicker). shortcut: below a 9-row band the
+    // tile skips this refresh.
+    if (!band) {
+      band = TILE_H;
+      while (band >= 9 && !spr.createSprite(TILE_W, band))
+        band /= 2;
+    }
+    if (band < 9) {
+      shownSig[i] = "-"; // retried on the next refresh
+      continue;
+    }
+    for (int oy = 0; oy < TILE_H; oy += band) {
+      drawTile(spr, s.proj[k], oy);
+      spr.pushSprite(x, y + oy, 0, 0, TILE_W, min(band, TILE_H - oy));
+    }
+  }
+  if (band >= 9)
+    spr.deleteSprite();
+}
+
+int deckTileAt(int page, int x, int y) {
+  for (int i = 0; i < DECK_PER_PAGE; i++) {
+    int k = page * DECK_PER_PAGE + i, tx, ty;
+    tileXY(i, tx, ty);
+    if (k < net::hub.state().projN && x >= tx && x < tx + TILE_W && y >= ty &&
+        y < ty + TILE_H)
+      return k;
+  }
+  return -1;
+}
+
+void animateDeck(int page, uint32_t now) {
+  static uint32_t shown = 0;
+  uint32_t f = now / 130; // ~8 fps
+  if (f == shown)
+    return;
+  shown = f;
+  TFT_eSPI &t = ui::tft();
+  static TFT_eSprite box(&t); // 44 x 28, kept for the deck's lifetime
+  if (!box.created() && !box.createSprite(44, BOX_H))
+    return;
+  net::AppState &s = net::hub.state();
+  for (int i = 0; i < DECK_PER_PAGE; i++) {
+    int k = page * DECK_PER_PAGE + i, x, y;
+    if (k >= s.projN)
+      break;
+    const net::Project &p = s.proj[k];
+    tileXY(i, x, y);
+    int mx = mascotX(p);
+    if (p.working) { // Clawd hops in place
+      box.fillSprite(C_CARD);
+      ui::drawMascot(box, 4, MASCOT_Y - 2 + BOB[f % 4], S, C_CORAL);
+      box.pushSprite(x + mx - 4, y + 2);
+    } else if (p.waiting && f % 4 == 0) { // the "!" blinks about once a second
+      drawBubble(t, x + mx + 40, y + 3, (f / 4) % 2 == 0);
+    }
+  }
+}
+
+} // namespace screens

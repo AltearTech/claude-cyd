@@ -10,9 +10,10 @@ namespace hal {
 #define BL_FREQ 5000
 #define BL_RES 8 // 0..255 duty
 
-void Display::begin() {
+void Display::begin(uint8_t rotation) {
   tft_.init();
-  tft_.setRotation(0); // portrait 240x320, USB at bottom
+  // 1: landscape 320x240, USB on the right; 0: portrait 240x320, USB at the bottom
+  tft_.setRotation(rotation);
   // Attach the PWM channel AFTER init(): TFT_eSPI::init() can pinMode the
   // backlight pin itself, which would steal it back from LEDC and kill dimming.
   ledcSetup(BL_CH, BL_FREQ, BL_RES);

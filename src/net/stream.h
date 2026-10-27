@@ -3,6 +3,11 @@
 
 namespace net {
 
+// Largest envelope accepted from any transport. The hook's event snapshots now
+// carry the run queue + the projects page (up to ~1.4 KB); BLE can't exceed
+// 512 anyway (NimBLE rejects longer writes before onWrite).
+#define ENVELOPE_MAX 1536
+
 // Line framing shared by the stream transports (USB serial, WiFi TCP):
 // host->device = one JSON envelope per '\n'-terminated line; anything that
 // doesn't start with '{' is ignored. Over-long lines are dropped whole.
@@ -14,7 +19,7 @@ public:
   size_t len() const { return n_; }
 
 private:
-  char buf_[640];
+  char buf_[ENVELOPE_MAX + 1];
   size_t n_ = 0;
   bool overflow_ = false, done_ = false;
 };

@@ -8,3 +8,6 @@ __pycache__/
 .scratch-busy/
 # stray scratch images dropped at the repo root
 /*.png
+# the PC installer's generated files when run from the repo
+tools/buddy_firmware/
+tools/claude_cyd.ico

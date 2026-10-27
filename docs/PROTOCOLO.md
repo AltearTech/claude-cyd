@@ -1,0 +1,70 @@
+# Protocolo
+
+## Enquadramento
+
+- **PC → placa**: um envelope JSON por linha (`\n`), `{"k": <tipo>, "tok": <token>, "d": {...}}`,
+  até 1536 bytes. A placa descarta envelopes com o token errado e linhas que não começam
+  com `{`.
+- **Placa → PC**: linhas `@buddy {json}` (o prefixo separa as mensagens dos logs do
+  firmware na mesma serial).
+- **Links**: USB serial (CH340, 115200 8N1) ou TCP na porta **8788** no WiFi (a placa
+  anuncia `claude-cyd.local` por mDNS). O mesmo formato nos dois. Não há criptografia:
+  o token cruza a rede local em texto.
+
+## PC → placa
+
+| Tipo | `d` | Efeito |
+|---|---|---|
+| `hello` | `{}` | a placa responde com `info` |
+| `ping` | `{}` | mantém o link "vivo" por 90 s; a placa responde com `info` |
+| `bye` | `{}` | o bridge está saindo (a placa não espera os 90 s) |
+| `event` | estado (abaixo) | atualiza as telas |
+| `ask` | `{"tool"}` ou `{"q","h","o","m","p"}` | abre *Permitir?* ou a pergunta |
+| `usage` | `{"s":[pct,seg],"w":[...],"f":[...]}` | medidores de 5 h, semana e Fable (segundos até renovar) |
+| `wifi` | `{"ssid","pass"}` ou `{"off":true}` | entra na rede (só aceito pelo USB) ou desliga o WiFi |
+| `orient` | `{"rot": 0 \| 1}` | grava a orientação e reinicia |
+
+### `event`
+
+Campos principais: `project`, `total`, `running`, `waiting`, `msg`, `act` (atividade, ex.
+`reading`), `fx` (efeito: `celebrate`, `attention`, `notification`, `heart`, `error`...),
+`burst`, `agents`, `ts` (ms, descarta eventos fora de ordem), `date` (`AAAA-MM-DD`, chave
+do histórico), `tokens`, `tokensAll`, `tools`, `turns`, `sessions`, `budget` (opcional),
+`q` (até 6 linhas da fila: `"s|texto"` sessão trabalhando, `"i|..."` ociosa, `"a|..."`
+subagente) e `pj` (lista de projetos, até 12):
+
+```
+[nome, sessões, trabalhando, subagentes, atividade, tokens hoje, tokens das sessões,
+ ações, turnos, clipe, esperando, idade em segundos]
+```
+
+### `ask`
+
+- Permissão: `{"tool": "Bash"}`.
+- Pergunta (`AskUserQuestion`): `q` pergunta (até 600 caracteres, Latin-1), `h` rótulo
+  curto (com o passo `1/2` quando há várias), `o` até 4 rótulos, `m` múltipla escolha,
+  `p` nome do projeto.
+
+## Placa → PC
+
+| `t` | Campos |
+|---|---|
+| `info` | `name`, `ver`, `mac`, `rot`, `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
+| `decision` | `askId`, `decision` (`allow`/`deny`/`answer`), `pick` (bits das opções escolhidas) |
+| `open` | `p`: um quadrado foi tocado; o bridge abre a sessão daquele projeto no app do Claude |
+
+## API HTTP do bridge (127.0.0.1:8787)
+
+Todas as chamadas levam o cabeçalho `X-Buddy-Token`.
+
+| Método e caminho | Corpo | Resposta |
+|---|---|---|
+| `GET /` | | `{"connected", "link", "device": <último info>}` |
+| `GET /decision` | | `{"decision", "pick"?}` da pergunta em aberto |
+| `POST /event` | estado | `202` (o último vence) |
+| `POST /ask` | como `ask` | `200`, `409` (já há uma na tela) ou `502` (sem placa) |
+| `POST /wifi` | `{"ssid","pass"}` ou `{"off":true}` | estado do WiFi da placa depois de tentar (`409` fora do USB) |
+| `POST /orient` | `{"rot": 0 \| 1}` | `200`, `400` ou `502` |
+| `POST /quit` | `{}` | o bridge sai (o companion ou o próximo hook sobe outro) |
+
+CLI: `python buddy_bridge.py status | wifi "<rede>" "<senha>" | wifi --off | stop`.
