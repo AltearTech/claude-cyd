@@ -9,6 +9,42 @@ import unittest
 import buddy_tray as bt
 
 
+class TestAutoUpdate(unittest.TestCase):
+    """fetch_update against a real local git repo standing in for GitLab."""
+
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(bt.rmtree, self.dir)
+        self.src = os.path.join(self.dir, "src")
+        g = lambda *a: bt.git("-C", self.src, "-c", "user.name=t", "-c", "user.email=t@t", *a)
+        os.makedirs(self.src)
+        g("init", "-q", "-b", "main")
+        open(os.path.join(self.src, "a.txt"), "w").close()
+        g("add", "a.txt")
+        g("commit", "-q", "-m", "one")
+        self.head, t = g("log", "-1", "--format=%H %ct").split()
+        self.time = int(t)
+        p = mock.patch.object(bt, "REPO_DIR", os.path.join(self.dir, "clone"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_nothing_new_is_one_request_and_no_clone(self):
+        self.assertEqual(bt.fetch_update(self.src, {"commit": self.head}), (self.head, False))
+        self.assertEqual(bt.fetch_update(self.src, {}, skip=self.head), (self.head, False))
+        self.assertFalse(os.path.exists(bt.REPO_DIR))
+
+    def test_a_newer_main_is_cloned(self):
+        self.assertEqual(bt.fetch_update(self.src, {"commit": "old", "time": self.time - 60}),
+                         (self.head, True))
+        self.assertTrue(os.path.isfile(os.path.join(bt.REPO_DIR, "a.txt")))
+        self.assertEqual(bt.fetch_update(self.src, {}), (self.head, True))  # replaces the clone
+
+    def test_a_pc_ahead_of_gitlab_is_not_taken_back(self):
+        self.assertEqual(bt.fetch_update(self.src, {"commit": "mine", "time": self.time + 60}),
+                         (self.head, False))
+
+
 class TestTrayHelpers(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

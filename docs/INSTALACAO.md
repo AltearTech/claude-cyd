@@ -1,15 +1,19 @@
 # Instalação e uso
 
-Este guia cobre um PC com Windows 10/11: compilar o firmware, instalar o lado do PC
-(hooks, bridge e companion), registrar os hooks do Claude Code e gravar a placa.
+Este guia cobre um PC com Windows 10/11: instalar o lado do PC (hooks, bridge e
+companion), registrar os hooks do Claude Code e gravar a placa. O firmware já vem
+compilado na pasta `firmware/` do repositório; compilar só é preciso para mexer nele.
 
 ## 1. Requisitos
 
+- **Git** com acesso ao repositório no GitLab (o *Git Credential Manager* do Git para
+  Windows guarda o login): o companion se atualiza por ele.
 - **Python 3.11+** com **pyserial**. O venv do PlatformIO já tem: use o
   `python.exe` dele (por exemplo `...\penv\Scripts\python.exe`), ou rode
   `python -m pip install pyserial`.
-- **PlatformIO** (CLI ou extensão do VS Code): compila o firmware e fornece o
-  `esptool` que o assistente usa para gravar as placas (`~/.platformio/packages/tool-esptoolpy`).
+- O **esptool** que o assistente usa para gravar as placas: vem com o PlatformIO
+  (`~/.platformio/packages/tool-esptoolpy`). O PlatformIO também é o que compila o
+  firmware, para quem desenvolve.
 - **Claude Code** (CLI ou app desktop).
 - Uma **CYD ESP32-2432S028R** e um **cabo USB de dados**.
 
@@ -17,11 +21,11 @@ Este guia cobre um PC com Windows 10/11: compilar o firmware, instalar o lado do
 > Se a pasta do projeto tiver acentos ou ficar no OneDrive e o build reclamar, defina
 > `PLATFORMIO_BUILD_DIR` para uma pasta curta (por exemplo `C:\cmbuild\buddy-build`).
 
-## 2. Compilar e instalar no PC
+## 2. Instalar no PC
 
 ```powershell
-pio run -e cyd             # firmware.bin, bootloader.bin, partitions.bin
-pio run -e cyd -t buildfs  # littlefs.bin: as animações do Clawd
+git clone https://gitlab.grupoaltear.com.br/altear/claude-cyd.git
+cd claude-cyd
 python tools\install_pc.py
 ```
 
@@ -29,17 +33,29 @@ O `install_pc.py`:
 
 - copia `buddy_hook.py`, `buddy_bridge.py`, `buddy_tray.py` e `buddy_setup.py` para
   `%USERPROFILE%\.claude`;
-- copia as quatro imagens do build para `%USERPROFILE%\.claude\buddy_firmware`, com um
-  `manifest.json` que diz a versão (`src/version.h`); se o `littlefs.bin` sumiu numa
-  recompilação completa, ele roda o `buildfs` de novo;
+- copia as quatro imagens de `firmware/` para `%USERPROFILE%\.claude\buddy_firmware`, com
+  um `manifest.json` que diz a versão e o commit de onde vieram;
 - num PC sem `%USERPROFILE%\.claude\buddy.json`, cria o arquivo com um **token** novo e
-  com `"python"` apontando para o Python que rodou o instalador;
+  com `"python"` apontando para o Python que rodou o instalador; guarda em `"repo"` o
+  endereço do GitLab (sem usuário nem senha), de onde o companion se atualiza;
 - gera o ícone, cria no menu Iniciar **Claude CYD** (configurações) e **Instalar numa
   CYD nova**, fecha o companion antigo, para o bridge e abre o companion novo.
 
-Opções: `--build PASTA` (onde está o `firmware.bin`; o padrão é
-`$PLATFORMIO_BUILD_DIR\cyd` ou `.pio\build\cyd`), `--pio CAMINHO` e `--no-open`.
-Rode o mesmo comando a cada versão nova do firmware ou do lado do PC.
+Opções: `--build PASTA` (usar um build do PlatformIO em vez de `firmware/`), `--pio
+CAMINHO` e `--no-open`. Depois da primeira vez, o próprio companion mantém o PC em dia
+(seção 7).
+
+### Para quem desenvolve: publicar uma versão
+
+```powershell
+pio run -e cyd                          # firmware.bin, bootloader.bin, partitions.bin
+pio run -e cyd -t buildfs               # littlefs.bin: as animações do Clawd
+python tools\install_pc.py --publish    # copia o build para firmware/ (versão de src/version.h)
+git add firmware src tools; git commit; git push
+```
+
+Suba `FW_VERSION` em `src/version.h` quando o firmware mudar: é por ela que o companion
+oferece a atualização às placas. O push no `main` chega sozinho aos PCs.
 
 ## 3. Registrar os hooks
 
@@ -122,7 +138,8 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
     **Atualizar a CYD...** e **Resetar e reinstalar...**.
   - *Conexão*: automática (cabo, depois WiFi), só cabo, só WiFi; endereço fixo opcional.
   - *Comportamento*: abrir a sessão no app do Claude ao tocar num agente; mostrar os
-    limites de uso; abrir o app sozinho quando o Claude for usado; iniciar com o Windows.
+    limites de uso; abrir o app sozinho quando o Claude for usado; iniciar com o Windows;
+    atualizar sozinho pelo GitLab.
   - *Token do PC* (oculto, com *Mostrar*).
 - O companion mantém o bridge rodando **sem janela de console** e o recria se ele cair.
   *Sair* fecha os dois; o próximo uso do Claude reabre (desmarque *Abrir este app
@@ -130,7 +147,16 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
 
 ## 7. Atualizar e reinstalar
 
-- **Atualizar**: quando a placa informa uma versão mais antiga que a do PC (ou nenhuma),
+- **O PC se atualiza sozinho**: 2 minutos depois de abrir e depois a cada 6 horas, o
+  companion pergunta ao GitLab qual é o último commit do `main` (`git ls-remote`: uma
+  consulta pequena, sem janela, em prioridade baixa e sem pedir login). Só quando mudou
+  ele baixa uma cópia rasa (`git clone --depth 1`, poucos MB) em
+  `%USERPROFILE%\.claude\buddy_repo` e roda o `install_pc.py` dela, que troca os arquivos
+  e reabre o companion com o balão *Claude CYD atualizado*. Nada é compilado no PC. Ele
+  espera enquanto uma janela dele estiver aberta (o assistente pode estar gravando uma
+  placa) e nunca volta para um commit mais antigo que o instalado. O registro fica em
+  `buddy_update.log` e `buddy_tray.log`; desligue em *Atualizar sozinho pelo GitLab*.
+- **Atualizar a placa**: quando a placa informa uma versão mais antiga que a do PC (ou nenhuma),
   aparece um balão na bandeja. A atualização grava só o firmware e o personagem que
   mudaram e **mantém** o token, o WiFi, a orientação e as estatísticas. Precisa do cabo.
 - **Resetar e reinstalar**: apaga tudo (WiFi, estatísticas, calibração do toque) e
@@ -139,7 +165,8 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
 
 ## 8. Desinstalar
 
-Apague `%USERPROFILE%\.claude\buddy_*.py`, a pasta `buddy_firmware`, `claude_cyd.ico`,
-os arquivos `buddy_*.json` e os dois atalhos do menu Iniciar; tire os hooks do
+Apague `%USERPROFILE%\.claude\buddy_*.py`, as pastas `buddy_firmware` e `buddy_repo`,
+`claude_cyd.ico`, os arquivos `buddy_*.json` e `buddy_*.log` e os dois atalhos do menu
+Iniciar; tire os hooks do
 `settings.json`; e, se marcou *Iniciar com o Windows*, desmarque antes (ou apague o
 valor `ClaudeCYD` em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).

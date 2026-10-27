@@ -47,9 +47,18 @@ o `pythonw.exe`. O hook já troca sozinho quando o `pythonw.exe` está ao lado d
 
 ## O assistente diz que faltam imagens do firmware
 
-Uma recompilação completa do PlatformIO apaga o `littlefs.bin` da pasta do build. Rode
-`pio run -e cyd -t buildfs` (ou só `python tools\install_pc.py`, que faz isso sozinho) e
-abra o assistente de novo.
+Rode `python tools\install_pc.py` de novo: ele copia as imagens de `firmware/`. Quem
+instala a partir de um build do PlatformIO (`--build`): uma recompilação completa apaga
+o `littlefs.bin`; o instalador roda o `buildfs` sozinho.
+
+## O companion não se atualiza
+
+Veja `%USERPROFILE%\.claude\buddy_tray.log` (linhas `update:`). Os motivos comuns: o Git
+não está no PATH; o Git Credential Manager não tem o login do GitLab (rode um `git
+ls-remote https://gitlab.grupoaltear.com.br/altear/claude-cyd.git` num terminal e entre
+uma vez); `"repo"` ausente no `buddy.json` (instale a partir de um clone do GitLab); ou
+*Atualizar sozinho pelo GitLab* desmarcado. A saída da última instalação automática fica
+em `buddy_update.log`.
 
 ## O toque ficou desalinhado
 

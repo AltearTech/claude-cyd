@@ -1,17 +1,20 @@
 """Installs / updates the Claude CYD system on this Windows PC.
 
   python tools/install_pc.py [--build DIR] [--pio PATH] [--no-open]
+  python tools/install_pc.py --publish [--build DIR]   (before a release commit)
 
 Copies the hook, bridge, tray app and board installer into ~/.claude (where
 the registered hooks run them), the firmware images for the board wizard into
-~/.claude/buddy_firmware (with manifest.json: the version from src/version.h),
-draws the Clawd icon, adds two Start menu shortcuts (Claude CYD / Instalar numa
-CYD nova), closes the tray app already running, stops the bridge and opens the
-new tray app. On a PC without ~/.claude/buddy.json it also creates the token
-and points "python" at this interpreter.
+~/.claude/buddy_firmware (with manifest.json: version, and the commit they came
+from), draws the Clawd icon, adds two Start menu shortcuts (Claude CYD /
+Instalar numa CYD nova), closes the tray app already running, stops the bridge
+and opens the new tray app. On a PC without ~/.claude/buddy.json it also
+creates the token and points "python" at this interpreter; "repo" (this
+checkout's origin) is where the tray app looks for updates.
 
 Run it with the Python that has pyserial (the bridge and the tray use it).
-The firmware images come from the PlatformIO build folder: --build, else
+The firmware images come from <repo>/firmware (committed with each release by
+--publish, so no PC has to compile), or from a PlatformIO build: --build, else
 $PLATFORMIO_BUILD_DIR/cyd, else <repo>/.pio/build/cyd; a missing LittleFS image
 (a full rebuild wipes it) is built with `pio run -t buildfs`.
 ~/.claude/settings.json is never touched: hooks are registered by hand
@@ -26,11 +29,13 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")
 FW = os.path.join(CLAUDE, "buddy_firmware")
+RELEASE = os.path.join(REPO, "firmware")  # the committed images (--publish)
 IMAGES = ("bootloader.bin", "partitions.bin", "firmware.bin", "littlefs.bin")
 
 
@@ -44,8 +49,34 @@ def firmware_version():
         return re.search(r'#define FW_VERSION "([^"]+)"', f.read()).group(1)
 
 
+def git(*args):
+    """git's output in this checkout, or None (no git, or not a checkout)."""
+    try:
+        return subprocess.run(("git", "-C", REPO) + args, capture_output=True, text=True,
+                              check=True).stdout.strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def repo_url():
+    """origin without any user:password@ (buddy.json keeps no secret), or None."""
+    url = git("remote", "get-url", "origin")
+    p = urllib.parse.urlsplit(url or "")
+    if p.scheme in ("http", "https") and p.hostname:
+        return p._replace(netloc=p.hostname + (":%d" % p.port if p.port else "")).geturl()
+    return url
+
+
+def stamp():
+    """{"commit", "time"} of this checkout: the tray's update check compares
+    them with GitLab's main (and never installs an older commit)."""
+    out = (git("log", "-1", "--format=%H %ct") or "").split()
+    return {"commit": out[0], "time": int(out[1])} if len(out) == 2 else {}
+
+
 def ensure_cfg():
-    """buddy.json: keep what is there; a new PC gets a token and this Python."""
+    """buddy.json: keep what is there; a new PC gets a token and this Python;
+    "repo" follows this checkout's origin."""
     path = os.path.join(CLAUDE, "buddy.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -53,6 +84,11 @@ def ensure_cfg():
     except (OSError, ValueError):
         cfg = {}
     changed = False
+    url = repo_url()
+    if url and cfg.get("repo") != url:
+        cfg["repo"] = url
+        changed = True
+        print("atualizações de:", url)
     if not cfg.get("token"):
         cfg["token"] = secrets.token_hex(8)
         changed = True
@@ -67,24 +103,32 @@ def ensure_cfg():
     return cfg
 
 
-def copy_firmware(build, pio):
-    os.makedirs(FW, exist_ok=True)
-    if not os.path.isfile(os.path.join(build, "littlefs.bin")) and pio:
+def copy_firmware(src, dst, pio, extra=None):
+    """The images from `src` (firmware/ or a PlatformIO build) into `dst`
+    with manifest.json; the version only moves when every image came along."""
+    os.makedirs(dst, exist_ok=True)
+    if not os.path.isfile(os.path.join(src, "littlefs.bin")) and pio:
         print("gerando a imagem do personagem (littlefs.bin)...")
         subprocess.run([pio, "run", "-e", "cyd", "-t", "buildfs", "-d", REPO],
-                       env=dict(os.environ, PLATFORMIO_BUILD_DIR=os.path.dirname(build)),
+                       env=dict(os.environ, PLATFORMIO_BUILD_DIR=os.path.dirname(src)),
                        stdout=subprocess.DEVNULL, check=False)
+    missing = [n for n in IMAGES if not os.path.isfile(os.path.join(src, n))]
+    if missing:
+        print("FALTA em %s: %s (compile com `pio run -e cyd`); versão mantida"
+              % (src, ", ".join(missing)))
+        return False
     for name in IMAGES:
-        src = os.path.join(build, name)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(FW, name))
-            print("firmware:", name)
-        else:
-            print("FALTA no build:", name, "(compile com `pio run -e cyd`; o assistente avisa)")
-    ver = firmware_version()
-    with open(os.path.join(FW, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump({"version": ver}, f)
+        shutil.copy2(os.path.join(src, name), os.path.join(dst, name))
+        print("firmware:", name)
+    try:  # firmware/ says which version its images are; a build is src/version.h
+        with open(os.path.join(src, "manifest.json"), encoding="utf-8") as f:
+            ver = json.load(f)["version"]
+    except (OSError, ValueError, KeyError):
+        ver = firmware_version()
+    with open(os.path.join(dst, "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(dict({"version": ver}, **(extra or {})), f)
     print("versão do firmware:", ver)
+    return True
 
 
 def close_tray():
@@ -119,14 +163,20 @@ def shortcuts(py, icon):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Instala o Claude CYD neste PC")
     env_build = os.environ.get("PLATFORMIO_BUILD_DIR")
-    ap.add_argument("--build", default=os.path.join(env_build, "cyd") if env_build else
-                    os.path.join(REPO, ".pio", "build", "cyd"),
-                    help="pasta do build do PlatformIO (com firmware.bin)")
+    build = os.path.join(env_build, "cyd") if env_build else os.path.join(REPO, ".pio", "build", "cyd")
+    ap.add_argument("--build", help="pasta do build do PlatformIO (padrão: as imagens de "
+                    "firmware/ do repositório, se houver, senão o build)")
     ap.add_argument("--pio", default=os.environ.get("PIO") or shutil.which("pio")
                     or os.path.join(os.path.dirname(sys.executable), "pio.exe"),
                     help="o executável do PlatformIO (para gerar o littlefs.bin)")
     ap.add_argument("--no-open", action="store_true", help="não abrir o app no fim")
+    ap.add_argument("--publish", action="store_true",
+                    help="só copiar o build para firmware/ (antes do commit de uma versão)")
+    ap.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)  # the tray's auto-update
     a = ap.parse_args(argv)
+    pio = a.pio if a.pio and os.path.isfile(a.pio) else None
+    if a.publish:
+        return 0 if copy_firmware(a.build or build, RELEASE, pio) else 1
     if sys.platform != "win32":
         sys.exit("este instalador é para Windows (o app da bandeja usa a API dele)")
     try:
@@ -138,7 +188,8 @@ def main(argv=None):
     for name in ("buddy_hook.py", "buddy_bridge.py", "buddy_tray.py", "buddy_setup.py"):
         shutil.copy2(os.path.join(TOOLS, name), os.path.join(CLAUDE, name))
         print("copiado:", name)
-    copy_firmware(a.build, a.pio if a.pio and os.path.isfile(a.pio) else None)
+    src = a.build or (RELEASE if os.path.isfile(os.path.join(RELEASE, "firmware.bin")) else build)
+    copy_firmware(src, FW, pio, stamp())
 
     sys.path.insert(0, CLAUDE)
     import buddy_tray  # noqa: E402  (the copy just installed)
@@ -152,7 +203,8 @@ def main(argv=None):
     py = windowless(cfg.get("python") if os.path.isfile(str(cfg.get("python"))) else sys.executable)
     shortcuts(py, icon)
     if not a.no_open:
-        subprocess.Popen([py, os.path.join(CLAUDE, "buddy_tray.py"), "--settings"],
+        subprocess.Popen([py, os.path.join(CLAUDE, "buddy_tray.py"),
+                          "--updated" if a.updated else "--settings"],
                          creationflags=0x00000008 | 0x00000200, close_fds=True)
         print("app da bandeja aberto (ícone do Clawd perto do relógio)")
     return 0

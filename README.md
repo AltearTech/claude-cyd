@@ -32,15 +32,15 @@ A placa fala com o PC pelo **cabo USB** ou pelo **WiFi** da casa. Não há Bluet
 
 ## Começo rápido (Windows)
 
-1. **Requisitos**: Python 3.11+ com `pyserial` (o venv do PlatformIO serve), PlatformIO
-   e o Claude Code.
-2. **Compilar o firmware e o personagem**:
+1. **Requisitos**: Git com acesso a este repositório, Python 3.11+ com `pyserial` (o venv
+   do PlatformIO serve), o PlatformIO (pelo `esptool` que grava as placas) e o Claude Code.
+2. **Clonar** (o firmware já vem compilado em `firmware/`):
    ```powershell
-   pio run -e cyd
-   pio run -e cyd -t buildfs
+   git clone https://gitlab.grupoaltear.com.br/altear/claude-cyd.git
    ```
 3. **Instalar no PC** (copia hooks, bridge, companion e instalador para `~/.claude`,
-   cria os atalhos no menu Iniciar e abre o app):
+   cria os atalhos no menu Iniciar e abre o app; daí em diante o companion se atualiza
+   sozinho pelo GitLab):
    ```powershell
    python tools\install_pc.py
    ```
@@ -58,6 +58,11 @@ A versão do firmware fica em [`src/version.h`](src/version.h) (`FW_VERSION`). A
 informa a dela ao PC; quando ela é mais antiga que a que o companion carrega, aparece um
 aviso na bandeja. A **atualização** troca só o firmware e o personagem e mantém o token,
 o WiFi e as estatísticas. Suba o número a cada versão que as placas devem receber.
+
+O **PC** se atualiza sozinho: o companion confere o `main` do GitLab a cada 6 horas (uma
+consulta pequena) e, quando mudou, baixa a versão nova e se reinstala, sem compilar nada.
+Para publicar: compile, rode `python tools\install_pc.py --publish` (copia o build para
+`firmware/`) e faça o push ([detalhes](docs/INSTALACAO.md#para-quem-desenvolve-publicar-uma-versão)).
 
 ## Documentação
 
@@ -80,6 +85,7 @@ src/                firmware (PlatformIO, Arduino-ESP32 2.x, TFT_eSPI)
   render/           o personagem (GIFs do Clawd)
   ui/               texto, fontes (Silkscreen e VT323 em Latin-1), widgets, tema
 data/clawd/         as animações do Clawd (imagem LittleFS)
+firmware/           as imagens compiladas da versão atual (o que os PCs instalam)
 tools/              lado do PC
   buddy_hook.py     hook do Claude Code: manda o estado ao bridge
   buddy_bridge.py   bridge local (127.0.0.1:8787) até a placa por USB ou WiFi
@@ -93,7 +99,7 @@ tools/              lado do PC
 
 ```powershell
 cd tools
-python -m unittest test_buddy_hook test_buddy_bridge test_buddy_tray test_buddy_setup
+python -m unittest test_buddy_hook test_buddy_bridge test_buddy_tray test_buddy_setup test_install_pc
 ```
 
 ## Créditos e licença

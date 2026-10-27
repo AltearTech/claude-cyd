@@ -8,10 +8,17 @@ starts it beside the bridge, and a second copy exits at once.
 The bridge stays its own process: this app only starts it when it isn't
 running, reads its GET / every few seconds (which also keeps it from exiting
 idle) and asks it to quit (POST /quit) so new settings take effect.
+
+It also keeps itself up to date from the GitLab repo in buddy.json "repo"
+(Updater): one `git ls-remote` every few hours, and only when main moved a
+shallow clone and its install_pc.py, which replaces these files and restarts
+this app.
 """
 import json
 import os
 import queue
+import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -26,6 +33,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CFG = os.path.join(CLAUDE_DIR, "buddy.json")
 LOG = os.path.join(CLAUDE_DIR, "buddy_tray.log")
+REPO_DIR = os.path.join(CLAUDE_DIR, "buddy_repo")  # the clone an update installs from
+UPDATE_LOG = os.path.join(CLAUDE_DIR, "buddy_update.log")
+UPDATE_FIRST_S, UPDATE_EVERY_S, UPDATE_BUSY_S = 120, 6 * 3600, 600  # look soon, then every 6 h
+QUIET = 0x08000000 | 0x00004000  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 ICON = os.path.join(HERE, "claude_cyd.ico")
 ORANGE, GREY, DARK = (230, 117, 65), (140, 140, 140), (90, 90, 90)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -242,6 +253,96 @@ def restart_bridge():
     bridge_call("POST", "/quit", {})
 
 
+def git(*args, timeout=120):
+    """git with no window, at low priority, never asking for a login (the
+    Windows credential manager answers, or the call just fails)."""
+    r = subprocess.run(("git",) + args, capture_output=True, text=True, timeout=timeout,
+                       stdin=subprocess.DEVNULL,
+                       env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"),
+                       creationflags=QUIET if sys.platform == "win32" else 0)
+    if r.returncode:
+        raise RuntimeError("git %s: %s" % (args[0], r.stderr.strip()[-200:]))
+    return r.stdout
+
+
+def installed_build():
+    """manifest.json of the images this PC carries: version, commit, time."""
+    import buddy_setup as bs
+    try:
+        with open(bs.MANIFEST, encoding="utf-8") as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else {}
+    except Exception:
+        return {}
+
+
+def rmtree(path):
+    def force(func, p, _):  # git leaves its objects read-only
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    if os.path.isdir(path):
+        shutil.rmtree(path, **({"onexc": force} if sys.version_info >= (3, 12) else
+                               {"onerror": force}))
+
+
+def fetch_update(url, have, skip=None):
+    """(head, newer): GitLab's main and whether a fresh shallow clone of it now
+    sits in REPO_DIR. Costs one small request when main hasn't moved; a clone
+    older than what is installed (a PC ahead of GitLab) is not newer."""
+    out = git("ls-remote", url, "refs/heads/main", timeout=60).split()
+    head = out[0] if out else None
+    if not head or head in (have.get("commit"), skip):
+        return head, False
+    rmtree(REPO_DIR)
+    git("clone", "-q", "--depth", "1", "--branch", "main", "--single-branch", url, REPO_DIR,
+        timeout=600)
+    when = int(git("-C", REPO_DIR, "log", "-1", "--format=%ct").strip())
+    return head, when > int(have.get("time") or 0)
+
+
+class Updater(threading.Thread):
+    """Looks for a newer main on GitLab now and then and installs it: its
+    install_pc.py replaces this app's files and restarts it. Waits while one
+    of our windows is open (the wizard may be writing a board)."""
+
+    def __init__(self, busy):
+        super().__init__(daemon=True)
+        self.busy = busy
+        self.skip = None  # a head already handled in this run: don't fetch it again
+
+    def run(self):
+        wait = UPDATE_FIRST_S
+        while True:
+            time.sleep(wait)
+            wait = UPDATE_EVERY_S
+            cfg = load_cfg()
+            if cfg.get("auto_update") is False or not cfg.get("repo"):
+                continue
+            if self.busy():
+                wait = UPDATE_BUSY_S
+                continue
+            try:
+                head, newer = fetch_update(cfg["repo"], installed_build(), self.skip)
+                self.skip = head
+                if newer:
+                    self.install(cfg, head)
+            except Exception as e:
+                log("update: %s" % e)
+
+    def install(self, cfg, head):
+        log("update: installing %s from GitLab" % head[:8])
+        # the console python (pyserial, and the PowerShell calls inherit its
+        # hidden console); the output goes to a file: this app gets closed
+        py = cfg.get("python") if os.path.isfile(str(cfg.get("python"))) else sys.executable
+        with open(UPDATE_LOG, "a", encoding="utf-8") as out:
+            out.write(time.strftime("\n== %Y-%m-%d %H:%M:%S ") + head + "\n")
+            out.flush()
+            subprocess.Popen([py, os.path.join(REPO_DIR, "tools", "install_pc.py"), "--updated"],
+                             cwd=REPO_DIR, stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, creationflags=QUIET,
+                             env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+
+
 class Supervisor(threading.Thread):
     """Keeps a bridge running and reports its state every POLL_S."""
 
@@ -392,6 +493,7 @@ if sys.platform == "win32":
             self.state, self.tip = "down", "iniciando..."
             self.update_label = None  # menu item while an update is waiting
             self._balloon = None      # (title, text) to show on the next refresh
+            self._click = "update"    # the command a click on the balloon sends
             self.taskbar_created = None  # messages arrive before run() sets it
             self.ready = threading.Event()
             self._proc = WNDPROC(self._wndproc)  # keep a reference: ctypes callback
@@ -432,8 +534,8 @@ if sys.platform == "win32":
             if self.hwnd:
                 user32.PostMessageW(self.hwnd, WM_REFRESH, 0, 0)
 
-        def balloon(self, title, text):  # any thread; a click on it -> "update"
-            self._balloon = (title, text)
+        def balloon(self, title, text, click="update"):  # any thread
+            self._balloon, self._click = (title, text), click
             if self.hwnd:
                 user32.PostMessageW(self.hwnd, WM_BALLOON, 0, 0)
 
@@ -449,7 +551,7 @@ if sys.platform == "win32":
                     elif lp in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
                         self.commands.put("settings")
                     elif lp == NIN_BALLOONUSERCLICK:
-                        self.commands.put("update")
+                        self.commands.put(self._click)
                     return 0
                 if msg in (WM_REFRESH, WM_BALLOON):
                     self._notify(NIM_MODIFY)
@@ -582,11 +684,13 @@ class Settings:
         self.usage = tk.BooleanVar(value=cfg.get("usage", True) is not False)
         self.tray = tk.BooleanVar(value=cfg.get("tray", True) is not False)
         self.login = tk.BooleanVar(value=run_at_login())
+        self.auto_update = tk.BooleanVar(value=cfg.get("auto_update", True) is not False)
         for i, (var, label) in enumerate((
                 (self.open_sessions, "Ao tocar num agente, abrir a sessão no app do Claude"),
                 (self.usage, "Mostrar os limites de uso do plano na CYD"),
                 (self.tray, "Abrir este app sozinho quando o Claude for usado"),
-                (self.login, "Iniciar com o Windows"))):
+                (self.login, "Iniciar com o Windows"),
+                (self.auto_update, "Atualizar sozinho pelo GitLab (confere a cada 6 h)"))):
             ttk.Checkbutton(beh, text=label, variable=var).grid(row=i, column=0, sticky="w")
 
         wifi = ttk.LabelFrame(f, text="WiFi da CYD (vai pelo cabo USB)", padding=10)
@@ -689,7 +793,8 @@ class Settings:
                   "device": self.device.get().strip() or None,
                   "open_sessions": bool(self.open_sessions.get()),
                   "usage": bool(self.usage.get()),
-                  "tray": bool(self.tray.get())})
+                  "tray": bool(self.tray.get()),
+                  "auto_update": bool(self.auto_update.get())})
         try:
             if bool(self.login.get()) != run_at_login():
                 set_run_at_login(bool(self.login.get()))
@@ -817,7 +922,7 @@ class Wizard:
         gone = self.bs.missing_images()
         if gone:
             self.para("Faltam as imagens do firmware (%s) em %s. Rode o "
-                      "atualizar_buddy_pc.py de novo." % (", ".join(gone), self.bs.FW_DIR),
+                      "tools\\install_pc.py de novo." % (", ".join(gone), self.bs.FW_DIR),
                       foreground="#b3261e")
         _, self.next_btn = self.buttons(("Cancelar", self.close),
                                         ("Avançar", self.page_confirm))
@@ -990,8 +1095,10 @@ class App:
         self.wizard = None
         self.update = None    # (board version, bundled version) while one is due
         self.notified = None  # (mac, version) the balloon was shown for
+        self.updated = False  # started by an auto-update: say so once
         self.tray = Tray(self.commands)
         self.sup = Supervisor(self.on_status)
+        self.updater = Updater(lambda: self.settings is not None or self.wizard is not None)
 
     def on_status(self, st):
         """Icon + tooltip, and the update offer: a board reporting an older
@@ -1019,9 +1126,15 @@ class App:
 
     def run(self):
         import tkinter as tk
+        import buddy_setup as bs
         self.tray.start()
         self.tray.ready.wait(5)
+        if self.updated:  # a board on an older firmware gets its own balloon next
+            self.tray.balloon("Claude CYD atualizado",
+                              "A nova versão veio do GitLab (firmware %s neste PC)."
+                              % (bs.bundled_version() or "?"), click="settings")
         self.sup.start()
+        self.updater.start()
         root = tk.Tk()
         root.withdraw()
         try:
@@ -1077,6 +1190,7 @@ def main(argv=None):
         pass
     try:
         app = App()
+        app.updated = "--updated" in argv
         if "--settings" in argv:
             app.commands.put("settings")
         if "--install" in argv:
