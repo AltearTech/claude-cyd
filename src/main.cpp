@@ -403,12 +403,15 @@ static void pollBootButton(uint32_t now) {
 // we just checkpoint everything more often to shrink the loss window.
 static void pollBattery(uint32_t now) {
   battery::setWifi(net::hub.state().wifi != "off"); // joined or still joining
+  // a USB host means USB power; a dumb charger (no data) can't be told apart
+  battery::setOnUsb(net::hub.state().links.indexOf("USB") >= 0);
   battery::tick(now, screenOn, effectiveBright());
   if (screenOn && !settingsOpen && !statsOpen && !askOpen && !deckOpen &&
       !usageOpen && !connOpen)
     renderBatteryIfChanged(); // home/needs-you top bar owns the glyph cell
   static uint32_t lastLowSave = 0;
-  if (battery::percent() <= 3 && now - lastLowSave > 60000) {
+  if (!battery::onCable() && battery::percent() <= 3 &&
+      now - lastLowSave > 60000) {
     lastLowSave = now; // imminent brownout: keep the counters fresh in NVS
     saveStatsIfChanged(storage, true);
     historySaveIfChanged(storage, true);
@@ -455,6 +458,7 @@ void setup() {
   restoreStats(storage);
   historyRestore(storage);
   battery::begin(storage); // software fuel gauge (docs/battery-gauge-spec.md)
+  net::hub.state().batt = battery::hasBattery();
   // seed the odometer counters from the restored values so they read true at
   // once instead of rolling up from zero on the first frame after the bridge
   // connects.
@@ -513,6 +517,13 @@ void loop() {
       delay(300); // let the answer leave
       ESP.restart();
     }
+  }
+  // ---- the PC says whether a cell is fitted ("batt"): kept in NVS ----
+  if (s.battReq >= 0) {
+    battery::setHasBattery(s.battReq == 1);
+    s.batt = s.battReq;
+    s.battReq = -1;
+    net::hub.sendInfo(nullptr);
   }
 
   // ---- transient hook effect (attention/celebrate/heart): edge-trigger once

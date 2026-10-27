@@ -23,6 +23,7 @@
 | `usage` | `{"s":[pct,seg],"w":[...],"f":[...]}` | medidores de 5 h, semana e Fable (segundos até renovar) |
 | `wifi` | `{"ssid","pass"}` ou `{"off":true}` | entra na rede (só aceito pelo USB) ou desliga o WiFi |
 | `orient` | `{"rot": 0 \| 1}` | grava a orientação e reinicia |
+| `batt` | `{"batt": 0 \| 1}` | grava se a placa tem bateria (0: o topo mostra sempre `USB`) |
 
 ### `event`
 
@@ -49,7 +50,7 @@ subagente) e `pj` (lista de projetos, até 12):
 
 | `t` | Campos |
 |---|---|
-| `info` | `name`, `ver`, `mac`, `rot`, `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
+| `info` | `name`, `ver`, `mac`, `rot`, `batt`, `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
 | `decision` | `askId`, `decision` (`allow`/`deny`/`answer`), `pick` (bits das opções escolhidas) |
 | `open` | `p`: um quadrado foi tocado; o bridge abre a sessão daquele projeto no app do Claude |
 
@@ -65,6 +66,7 @@ Todas as chamadas levam o cabeçalho `X-Buddy-Token`.
 | `POST /ask` | como `ask` | `200`, `409` (já há uma na tela) ou `502` (sem placa) |
 | `POST /wifi` | `{"ssid","pass"}` ou `{"off":true}` | estado do WiFi da placa depois de tentar (`409` fora do USB) |
 | `POST /orient` | `{"rot": 0 \| 1}` | `200`, `400` ou `502` |
+| `POST /battery` | `{"batt": 0 \| 1}` | `200`, `400` ou `502` |
 | `POST /quit` | `{}` | o bridge sai (o companion ou o próximo hook sobe outro) |
 
 CLI: `python buddy_bridge.py status | wifi "<rede>" "<senha>" | wifi --off | stop`.

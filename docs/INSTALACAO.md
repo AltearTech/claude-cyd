@@ -117,6 +117,8 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
 - **Configurações**:
   - *Placa conectada*: MAC, versão, orientação, WiFi/IP, RAM e a versão que o PC tem;
     *Tela: Deitada / Em pé* com **Aplicar** (a placa reinicia na nova posição);
+    *Bateria: Não tem / Tem* com **Aplicar** (sem bateria o topo mostra sempre `USB`;
+    com bateria, `USB` no cabo do PC e a carga estimada longe dele);
     **Atualizar a CYD...** e **Resetar e reinstalar...**.
   - *Conexão*: automática (cabo, depois WiFi), só cabo, só WiFi; endereço fixo opcional.
   - *Comportamento*: abrir a sessão no app do Claude ao tocar num agente; mostrar os

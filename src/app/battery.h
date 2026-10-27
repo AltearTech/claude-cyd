@@ -12,9 +12,19 @@ namespace battery {
 // next clean boot means the human charged it, so the tank refills to 100%.
 // There is deliberately no manual "charged" control (too easy to fat-finger).
 
+// The CYD can't read its cell, nor tell a charger from a battery; two things
+// it does know: whether a cell is fitted at all (NVS "batt", set by the PC:
+// 0 = none, the default) and whether the USB data link is up (then the cable
+// powers the board and charges the cell). No cell, or on the cable: the top
+// bar shows "USB" instead of a level, and the gauge counts up while charging.
+
 void begin(hal::Storage &storage); // restore used-mAh; learn/refill on boot
 void tick(uint32_t now, bool screenOn, int brightPct); // integrate, ~10 s
 void setWifi(bool on); // the WiFi radio is on: add its draw to the model
+void setHasBattery(bool on); // the PC says a cell is fitted (kept in NVS)
+bool hasBattery();
+void setOnUsb(bool on); // the USB data link is up
+bool onCable();         // no cell, or the USB link is up: show "USB"
 int percent();                                         // 0..100
 float hoursLeft(bool screenOn, int brightPct);         // at the present draw
 void noteDeepSleep();  // stamp the RTC clock; call just before deep sleep

@@ -96,14 +96,27 @@ static const char *labelText(const char *st) {
 }
 
 // ---- top bar: the way back (project name), battery, link mark ----
+// "USB" in a 3x5 pixel font, one row per byte (bit 2 = left column)
+static const uint8_t USB_GLYPHS[3][5] = {
+    {5, 5, 5, 5, 7}, {7, 4, 7, 1, 7}, {6, 5, 6, 5, 6}};
+
 void renderBattery() {
   TFT_eSPI &t = tft();
+  bool cable = app::battery::onCable();
   int pct = app::battery::percent();
-  uint16_t col = pct >= 20 ? C_MUTED : (pct >= 10 ? C_AMBER : C_NO);
+  uint16_t col = cable ? C_MUTED : pct >= 20 ? C_MUTED : (pct >= 10 ? C_AMBER : C_NO);
   int x = tft().width() - 58, y = 10, w = 20, h = 11;
   t.fillRect(x, y, w + 3, h, C_BG); // the cell, nub included
   t.drawRect(x, y, w, h, col);
   t.fillRect(x + w, y + 3, 2, h - 6, col); // nub
+  if (cable) { // on the cable (or no cell): the level means nothing, say USB
+    for (int g = 0; g < 3; g++)
+      for (int r = 0; r < 5; r++)
+        for (int c = 0; c < 3; c++)
+          if (USB_GLYPHS[g][r] & (4 >> c))
+            t.drawPixel(x + 4 + g * 4 + c, y + 3 + r, C_TEXT);
+    return;
+  }
   int fw = (w - 4) * pct / 100;
   if (fw > 0)
     t.fillRect(x + 2, y + 2, fw, h - 4, col);
@@ -112,7 +125,9 @@ void renderBattery() {
 void renderBatteryIfChanged() {
   static int lastKey = -1;
   int pct = app::battery::percent();
-  int key = (pct / 5) * 10 + (pct >= 20 ? 0 : (pct >= 10 ? 1 : 2));
+  int key = app::battery::onCable()
+                ? -2
+                : (pct / 5) * 10 + (pct >= 20 ? 0 : (pct >= 10 ? 1 : 2));
   if (key == lastKey)
     return;
   lastKey = key;

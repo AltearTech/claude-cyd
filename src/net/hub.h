@@ -38,6 +38,8 @@ struct AppState {
   uint32_t loopMax = 0;    // slowest loop pass (ms) since the last info message
   uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing
   int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
+  uint8_t batt = 0;        // a battery is fitted (NVS "batt"): 1 yes, 0 cable only
+  int8_t battReq = -1;     // a "batt" envelope's pick, for main.cpp to apply
   String token; // shared secret; envelopes must carry it as "tok"
   // latest session snapshot from the hook
   int total = 0, running = 0;

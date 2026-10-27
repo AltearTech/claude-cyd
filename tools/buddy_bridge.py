@@ -47,6 +47,7 @@ ASK_HOLD_S = 30       # an unanswered prompt blocks new ones this long (>= the
 ASK_Q_HOLD_S = 125    # same for an AskUserQuestion prompt (hook polls 120 s)
 USAGE_ASK_S = 180     # plan limits (/usage) asked of Claude Code this often
 USAGE_SEND_S = 60     # ... and re-sent this often (a rebooted device catches up)
+BOARD_SETTINGS = {"/orient": ("orient", "rot"), "/battery": ("batt", "batt")}  # POST path -> envelope kind, 0/1 key
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CFG = os.path.join(CLAUDE_DIR, "buddy.json")
@@ -854,15 +855,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(502, {"ok": False, "error": "write failed"})
         elif self.path == "/wifi":
             self._wifi(tok, body)
-        elif self.path == "/orient":
-            # {"rot": 1 deitada | 0 em pé}: the device stores it and restarts
-            # in that orientation (the tray app's setting)
-            rot = body.get("rot")
-            if not (isinstance(rot, int) and not isinstance(rot, bool) and rot in (0, 1)):
-                self._send(400, {"ok": False, "error": "rot must be 0 or 1"})
+        elif self.path in BOARD_SETTINGS:
+            # the tray app's board settings, kept in the device's NVS:
+            # /orient {"rot": 1 deitada | 0 em pé} (it restarts into it),
+            # /battery {"batt": 1 tem bateria | 0 só no cabo}
+            kind, key = BOARD_SETTINGS[self.path]
+            v = body.get(key)
+            if not (isinstance(v, int) and not isinstance(v, bool) and v in (0, 1)):
+                self._send(400, {"ok": False, "error": key + " must be 0 or 1"})
             elif not self.link.connected:
                 self._send(502, {"ok": False, "error": "device not connected"})
-            elif self._deliver(make_envelope("orient", tok, {"rot": rot})):
+            elif self._deliver(make_envelope(kind, tok, {key: v})):
                 self._send(200, {"ok": True})
             else:
                 self._send(502, {"ok": False, "error": "write failed"})

@@ -219,6 +219,15 @@ class TestAskHttp(unittest.TestCase):
         env = json.loads(self.link.worker.sent[-1])
         self.assertEqual((env["k"], env["d"]), ("orient", {"rot": 0}))
 
+    def test_battery_setting_goes_to_the_device(self):
+        self.assertEqual(self._req("POST", "/battery", {"batt": 1})[0], 502)  # no device
+        self._connect()
+        for bad in (2, True, "1", None):
+            self.assertEqual(self._req("POST", "/battery", {"batt": bad})[0], 400)
+        self.assertEqual(self._req("POST", "/battery", {"batt": 1}), (200, {"ok": True}))
+        env = json.loads(self.link.worker.sent[-1])
+        self.assertEqual((env["k"], env["d"]), ("batt", {"batt": 1}))
+
 
 class TestHelpers(unittest.TestCase):
     def test_parse_line_skips_debug_output(self):

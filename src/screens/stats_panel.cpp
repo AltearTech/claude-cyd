@@ -69,8 +69,13 @@ void renderStats(bool full) {
   ui::fmtDur(app::ctx.sessionStart ? (millis() - app::ctx.sessionStart) : 0, b,
              sizeof(b));
   row("Sessão", String(b));
-  snprintf(b, sizeof(b), "~%d%% %.0fh", app::battery::percent(),
-           app::battery::hoursLeft(true, app::ctx.brightPct));
+  if (!app::battery::hasBattery())
+    snprintf(b, sizeof(b), "no cabo");
+  else if (app::battery::onCable())
+    snprintf(b, sizeof(b), "USB ~%d%%", app::battery::percent()); // charging
+  else
+    snprintf(b, sizeof(b), "~%d%% %.0fh", app::battery::percent(),
+             app::battery::hoursLeft(true, app::ctx.brightPct));
   row("Bateria", String(b)); // estimate: the "~" says so
   row("Projeto", s.project.length() ? s.project : String("-"));
   snprintf(b, sizeof(b), "%lu min", (unsigned long)(millis() / 60000UL));

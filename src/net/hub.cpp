@@ -247,9 +247,10 @@ void Hub::sendInfo(Transport *to) {
   char j[248]; // the WiFi link frames a line in 256 B with its 7 B prefix
   snprintf(j, sizeof(j),
            "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
-           "\"rot\":%u,\"links\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\",\"heap\":%u,"
-           "\"maxa\":%u,\"lmax\":%u}",
-           FW_VERSION, mac, (unsigned)g_state.rot, g_state.links.c_str(),
+           "\"rot\":%u,\"batt\":%u,\"links\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\","
+           "\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
+           FW_VERSION, mac, (unsigned)g_state.rot, (unsigned)g_state.batt,
+           g_state.links.c_str(),
            g_state.wifi.c_str(), g_state.ip.c_str(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
   g_state.loopMax = 0;
@@ -304,6 +305,11 @@ void Hub::loop() {
       int r = env["d"]["rot"] | -1;
       if (r == 0 || r == 1)
         g_state.rotReq = r;
+    } else if (!strcmp(kind, "batt")) {
+      // {"batt": 0 | 1}: is a battery fitted? main.cpp saves it and answers
+      int b = env["d"]["batt"] | -1;
+      if (b == 0 || b == 1)
+        g_state.battReq = b;
     } else if (!strcmp(kind, "ping")) {
       if (from) // liveness (seen() above); the reply keeps heap / lmax fresh
         sendInfo(from);

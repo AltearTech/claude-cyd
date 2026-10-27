@@ -7,7 +7,7 @@ flowchart LR
   subgraph PC["PC com Windows"]
     CC["Claude Code<br/>(hooks)"] -->|stdin JSON| HOOK["buddy_hook.py"]
     HOOK -->|"HTTP 127.0.0.1:8787"| BR["buddy_bridge.py"]
-    TRAY["buddy_tray.py<br/>(companion)"] -->|"GET / · POST /orient /wifi /quit"| BR
+    TRAY["buddy_tray.py<br/>(companion)"] -->|"GET / · POST /orient /battery /wifi /quit"| BR
     TRAY -->|grava| SETUP["buddy_setup.py<br/>+ esptool (ROM)"]
     BR -->|"claude -p · get_usage"| CLI["Claude Code CLI"]
     BR -->|"claude://code/continue"| APP["Claude desktop"]
@@ -77,7 +77,13 @@ por PWM, LED RGB, sensor de luz (LDR) e o botão BOOT (GPIO 0) como tecla extra.
 | `touchcal` | blob | calibração do toque (marcada por orientação: `CYD1` em pé, `CYD2` deitada) |
 | `stats`, `hist` | blob | último retrato dos números e histórico de 30 dias |
 | `dnd`, `bright`, `adim` | int | silêncio, brilho, brilho automático |
+| `batt` | int | 1 tem bateria, 0 só no cabo (padrão) |
 | `bcap`, `bused`, `bdied` | int | medidor de bateria por software |
+
+A CYD não tem como ler a tensão da bateria: a carga do topo é uma **estimativa** (consumo
+contado no tempo, calibrado quando a bateria acaba de verdade). Com o cabo USB ligado a um
+PC (link `USB` ativo), ou numa placa sem bateria, o topo mostra uma pilha com `USB` e a
+estimativa sobe como se carregasse. Um carregador de tomada (sem dados) não é detectado.
 
 O assistente grava uma NVS nova só com `token` e `rot`; a atualização não toca na NVS.
 

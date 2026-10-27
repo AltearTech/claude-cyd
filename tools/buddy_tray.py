@@ -36,6 +36,8 @@ TRANSPORTS = (("auto", "Automático (cabo, depois WiFi)"),
 ROTATIONS = ((1, "Deitada (320×240, cabo USB à direita)"),
              (0, "Em pé (240×320, cabo USB embaixo)"))  # NVS / info "rot"
 ROT_NAME = {1: "deitada", 0: "em pé"}
+BATTERY = ((0, "Não tem: fica sempre no cabo (o topo mostra USB)"),
+           (1, "Tem bateria (o topo mostra a carga longe do cabo)"))  # NVS / info "batt"
 
 
 # ---- the icon: Clawd, as on the CYD (pixel art, 12 x 7 cells) ---------------
@@ -542,11 +544,20 @@ class Settings:
                 row=i, column=0, sticky="w")
         ttk.Button(board, text="Aplicar", command=self.apply_rot).grid(
             row=2, column=2, sticky="ne", padx=(10, 0))
+        ttk.Label(board, text="Bateria:").grid(row=3, column=0, sticky="nw", pady=(6, 0))
+        self.batt, self.batt_known = tk.IntVar(value=0), False
+        bf = ttk.Frame(board)
+        bf.grid(row=3, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
+        for i, (v, label) in enumerate(BATTERY):
+            ttk.Radiobutton(bf, text=label, value=v, variable=self.batt).grid(
+                row=i, column=0, sticky="w")
+        ttk.Button(board, text="Aplicar", command=self.apply_batt).grid(
+            row=3, column=2, sticky="ne", padx=(10, 0), pady=(6, 0))
         self.board_msg = tk.StringVar()
         ttk.Label(board, textvariable=self.board_msg, wraplength=380).grid(
-            row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
         bb = ttk.Frame(board)
-        bb.grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        bb.grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Button(bb, text="Atualizar a CYD...",
                    command=lambda: app.commands.put("update")).grid(row=0, column=0)
         ttk.Button(bb, text="Resetar e reinstalar...",
@@ -633,27 +644,42 @@ class Settings:
         if dev and "rot" in dev and not self.rot_known:  # the board's, once
             self.rot.set(dev["rot"])
             self.rot_known = True
+        if dev and "batt" in dev and not self.batt_known:
+            self.batt.set(dev["batt"])
+            self.batt_known = True
         while not self.results.empty():
             target, msg = self.results.get()
             (self.board_msg if target == "board" else self.wifi_msg).set(msg)
         self.win.after(1000, self.tick)
 
     def apply_rot(self):
-        dev, rot = board_info(self.app.last), self.rot.get()
+        rot = self.rot.get()
+        self.apply_board("rot", rot, "/orient", "1.1.0",
+                         "A CYD está reiniciando %s." % ROT_NAME[rot], "A tela já está assim.")
+
+    def apply_batt(self):
+        on = self.batt.get()
+        self.apply_board("batt", on, "/battery", "1.2.0",
+                         "Pronto: a CYD %s." % ("conta a carga longe do cabo" if on else
+                                                "mostra USB no topo"),
+                         "A CYD já está assim.")
+
+    def apply_board(self, key, value, path, since, done, same):
+        """Sends one board setting (NVS on the device) through the bridge."""
+        dev = board_info(self.app.last)
         if not dev:
             self.board_msg.set("A CYD não está conectada.")
-        elif "rot" not in dev:
-            self.board_msg.set("Esta placa ainda não troca a orientação: atualize a CYD "
-                               "primeiro (versão 1.1.0 ou mais nova).")
-        elif dev["rot"] == rot:
-            self.board_msg.set("A tela já está assim.")
+        elif key not in dev:
+            self.board_msg.set("Esta placa ainda não tem essa opção: atualize a CYD "
+                               "primeiro (versão %s ou mais nova)." % since)
+        elif dev[key] == value:
+            self.board_msg.set(same)
         else:
             self.board_msg.set("Enviando...")
 
             def go():
-                r = bridge_call("POST", "/orient", {"rot": rot})
-                self.results.put(("board", "A CYD está reiniciando %s." % ROT_NAME[rot]
-                                  if r and r[0] == 200 else
+                r = bridge_call("POST", path, {key: value})
+                self.results.put(("board", done if r and r[0] == 200 else
                                   "Não deu: a CYD não respondeu (%s)." % (r[0] if r else "sem ponte")))
 
             threading.Thread(target=go, daemon=True).start()

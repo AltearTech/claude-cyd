@@ -10,7 +10,7 @@ namespace battery {
 // USB power meter if the estimate drifts; within +-20% is the bar.
 static const float CAPACITY_MAH = 2000.0f;
 static const float USABLE_FRACTION = 0.85f; // don't count the cell's last gasp
-static const float MA_BASE = 90.0f;  // board + ESP32 + BLE, screen dark. First
+static const float MA_BASE = 90.0f;  // board + ESP32, screen dark. First
                                      // guess (the WiFi build measured ~143);
                                      // the death-anchored capacity calibration
                                      // absorbs the error over cycles.
@@ -18,7 +18,10 @@ static const float MA_WIFI = 53.0f; // WiFi joined on top of BLE: the WiFi
                                     // build measured ~143 vs the 90 above
 static const float MA_BL_FULL = 95.0f;      // backlight's own draw at 100%
 static const float MA_SLEEP = 10.0f;        // deep sleep incl. boost idle draw
+static const float MA_CHARGE = 500.0f;      // a cell charging from the cable (guess)
 static const float USABLE_MAH = CAPACITY_MAH * USABLE_FRACTION;
+static bool g_hasBatt = false; // NVS "batt": a cell is fitted (the PC says so)
+static bool g_onUsb = false;   // the USB data link is up
 
 static hal::Storage *g_store = nullptr;
 static float g_used = 0;      // mAh consumed since the last "charged" mark
@@ -45,6 +48,20 @@ static bool g_wifi = false; // the WiFi radio is on (joining or joined)
 
 void setWifi(bool on) { g_wifi = on; }
 
+void setHasBattery(bool on) {
+  if (on == g_hasBatt)
+    return;
+  g_hasBatt = on;
+  if (on)
+    g_used = 0; // it lived on the cable until now: take the cell as charged
+  if (g_store)
+    g_store->putInt("batt", on ? 1 : 0);
+  saveIfChanged(true);
+}
+bool hasBattery() { return g_hasBatt; }
+void setOnUsb(bool on) { g_onUsb = on; }
+bool onCable() { return !g_hasBatt || g_onUsb; }
+
 static float drawMa(bool screenOn, int brightPct) {
   float base = MA_BASE + (g_wifi ? MA_WIFI : 0.0f);
   return screenOn ? base + MA_BL_FULL * brightPct / 100.0f : base;
@@ -52,6 +69,7 @@ static float drawMa(bool screenOn, int brightPct) {
 
 void begin(hal::Storage &storage) {
   g_store = &storage;
+  g_hasBatt = storage.getInt("batt", 0) != 0;
   int cap = storage.getInt("bcap", 0); // learned capacity, mAh x 10
   g_usable = cap > 0 ? cap / 10.0f : USABLE_MAH;
   g_used = storage.getInt("bused", 0) / 10.0f; // stored as mAh x 10
@@ -69,7 +87,8 @@ void begin(hal::Storage &storage) {
   // genuine flat-battery event tunes the model. Guard: only learn from a
   // substantially discharged gauge, so a wall-power glitch or a fresh-cell
   // hiccup can't shrink the capacity estimate.
-  if (esp_reset_reason() == ESP_RST_BROWNOUT && g_used > 0.4f * g_usable) {
+  if (g_hasBatt && esp_reset_reason() == ESP_RST_BROWNOUT &&
+      g_used > 0.4f * g_usable) { // no cell: a brownout is the cable's fault
     g_usable = g_usable * 0.5f + g_used * 0.5f;
     if (g_usable < 200.0f)
       g_usable = 200.0f; // sanity floor
@@ -106,6 +125,15 @@ void tick(uint32_t now, bool screenOn, int brightPct) {
     return;
   uint32_t dt = now - g_lastTick;
   g_lastTick = now;
+  if (!g_hasBatt)
+    return; // no cell: nothing to count
+  if (g_onUsb) { // the cable powers the board and charges the cell
+    g_used -= MA_CHARGE * dt / 3600000.0f;
+    if (g_used < 0)
+      g_used = 0;
+    saveIfChanged(false);
+    return;
+  }
   g_used += drawMa(screenOn, brightPct) * dt / 3600000.0f;
   // deliberately allowed to overrun g_usable (up to 2x): if the model was
   // pessimistic the overrun is exactly what brownout learning needs to see
