@@ -42,6 +42,9 @@ UPDATE_FIRST_S, UPDATE_EVERY_S, UPDATE_BUSY_S = 120, 6 * 3600, 600  # look soon,
 QUIET = 0x08000000 | 0x00004000  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 ICON = os.path.join(HERE, "claude_cyd.ico")
 ICON_PNG = os.path.join(HERE, "claude_cyd.png")  # Linux menus and windows
+# every window's X class: the dock pairs it with claude-cyd.desktop (StartupWMClass)
+# for the icon; Tk's default is the script's name, "Toplevel" for the other windows
+WM_CLASS = "Claude-cyd"
 ORANGE, GREY, DARK = (230, 117, 65), (140, 140, 140), (90, 90, 90)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "ClaudeCYD"
@@ -281,9 +284,9 @@ def write_desktop(path, name, args=""):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("[Desktop Entry]\nType=Application\nName=%s\nExec=%s%s\nIcon=%s\n"
-                "Terminal=false\nCategories=Utility;\n"
+                "Terminal=false\nCategories=Utility;\nStartupWMClass=%s\n"
                 % (name, tray_command().replace("%", "%%"), " " + args if args else "",
-                   ICON_PNG))
+                   ICON_PNG, WM_CLASS))
 
 
 def run_at_login():
@@ -994,7 +997,7 @@ class Settings:
         self.app, self.results = app, queue.Queue()
         self.account = claude_account()
         cfg = load_cfg()
-        w = self.win = tk.Toplevel(root, background=BG)
+        w = self.win = tk.Toplevel(root, background=BG, class_=WM_CLASS)
         w.title("Claude CYD")
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
@@ -1331,7 +1334,7 @@ class Wizard:
         self.q = queue.Queue()  # (kind, payload) from the worker threads
         self.hold = None        # bs.UsbHold while the board's port is ours
         self.busy = False
-        w = self.win = tk.Toplevel(root, background=BG)
+        w = self.win = tk.Toplevel(root, background=BG, class_=WM_CLASS)
         w.title("Atualizar a CYD" if update else
                 "Resetar e reinstalar a CYD" if reinstall else "Instalar numa CYD nova")
         w.resizable(False, False)
@@ -1673,7 +1676,7 @@ class App:
                               % (bs.bundled_version() or "?"), click="settings")
         self.sup.start()
         self.updater.start()
-        root = tk.Tk()
+        root = tk.Tk(className=WM_CLASS.lower())  # Tk capitalizes it back
         root.withdraw()
         apply_theme(root)
         try:  # every window of the app: Clawd

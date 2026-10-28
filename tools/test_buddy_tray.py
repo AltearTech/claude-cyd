@@ -237,6 +237,7 @@ class TestLinux(unittest.TestCase):
             entry = f.read()
         self.assertIn("Exec=" + bt.tray_command() + "\n", entry)
         self.assertIn("Icon=" + bt.ICON_PNG, entry)
+        self.assertIn("StartupWMClass=Claude-cyd\n", entry)  # the dock's icon for our windows
         bt.set_run_at_login(False)
         self.assertFalse(bt.run_at_login())
         bt.set_run_at_login(False)  # already off: no error
