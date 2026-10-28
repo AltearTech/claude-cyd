@@ -1,4 +1,5 @@
 #include "deck.h"
+#include "home.h"
 #include "layout.h"
 #include "net/hub.h"
 #include "ui/text.h"
@@ -21,13 +22,12 @@ static void deckLayout() {
   int nw = (W - 2 * GRID_X - GAP_X) / 2; // "Próx" takes the right half
   deckNextBtn = {W - GRID_X - nw, barY, nw, 40};
 }
-// Clawd in a tile: 36 x 21 at y 6; slid left when subagents stand beside him
-static const int S = 3, MASCOT_Y = 6;
-static int mascotX(const net::Project &p) {
-  return (TILE_W - 12 * S) / 2 - (p.agents ? 6 : 0);
-}
-// the animated box around a hopping Clawd (tile coords, see animateDeck)
-static const int BOX_H = 28;
+// Clawd in a tile: 24 x 14 in its top-left corner, his subagents beside him
+static const int S = 2, MASCOT_Y = 6;
+static int mascotX(const net::Project &) { return 7; }
+// the animated box around a hopping Clawd (tile coords, see animateDeck): it
+// must stay above the name's capitals (y 27)
+static const int BOX_W = 32, BOX_H = 20;
 static const int BOB[4] = {0, -2, -3, -2};
 
 static bool live(const net::Project &p) { return p.working || p.waiting; }
@@ -44,8 +44,8 @@ static void tileXY(int i, int &x, int &y) {
 
 // A name that doesn't fit keeps its head and tail ("clau...-cyd"), which
 // tells projects apart better than a cut end; cuts land on UTF-8 boundaries.
-static String fitName(const String &s, int maxW) {
-  if (ui::textW(s.c_str(), &VT25) <= maxW)
+static String fitName(const String &s, int maxW, const GFXfont *f) {
+  if (ui::textW(s.c_str(), f) <= maxW)
     return s;
   int n = s.length();
   for (int keep = n - 1; keep > 1; keep--) {
@@ -56,7 +56,7 @@ static String fitName(const String &s, int maxW) {
     while (from < n && (s[from] & 0xC0) == 0x80)
       from++;
     String t = s.substring(0, head) + "..." + s.substring(from);
-    if (ui::textW(t.c_str(), &VT25) <= maxW)
+    if (ui::textW(t.c_str(), f) <= maxW)
       return t;
   }
   return "...";
@@ -73,9 +73,9 @@ static void drawBubble(TFT_eSPI &c, int x, int y, bool on) {
 // The activity bar along a tile's foot (tile coords x, y): three orange
 // segments sweeping along while it works (frame f), all amber while it waits
 // for you, dark when idle.
-static const int BAR_Y = 65, BAR_H = 4, BAR_SEGS = 8;
+static const int BAR_Y = 62, BAR_H = 4, BAR_SEGS = 8;
 static void drawActBar(TFT_eSPI &c, int x, int y, const net::Project &p, uint32_t f) {
-  int w = TILE_W - 16, gap = 2;
+  int w = TILE_W - 14, gap = 2;
   for (int i = 0; i < BAR_SEGS; i++) {
     bool lit = (i - (int)(f % BAR_SEGS) + BAR_SEGS) % BAR_SEGS < 3;
     uint16_t col = p.working ? (lit ? C_CORAL : C_TRACK) : p.waiting ? C_AMBER : C_TRACK;
@@ -97,38 +97,62 @@ static void drawTile(TFT_eSprite &c, const net::Project &p, int oy) {
   int mx = mascotX(p);
   ui::drawMascot(c, mx, MASCOT_Y - oy, S, on ? C_CORAL : C_IDLE);
   for (int a = 0; a < p.agents && a < 2; a++) // up to two small subagents
-    ui::drawMascot(c, mx + 40 + a * 14, MASCOT_Y + 14 - oy, 1,
-                   on ? C_CORAL : C_IDLE);
-  if (p.sessions > 1) {
+    ui::drawMascot(c, mx + 30 + a * 14, MASCOT_Y + 7 - oy, 1, on ? C_CORAL : C_IDLE);
+  if (p.waiting && !p.working)
+    drawBubble(c, TILE_W - 20, 4 - oy, true);
+  else if (p.sessions > 1) { // the session count in the top-right corner
     char k[8];
     snprintf(k, sizeof(k), "×%u", (unsigned)p.sessions);
-    ui::gtextC(c, k, 6, 20 - oy, &VT25, C_MUTED, C_CARD, L_BASELINE);
+    ui::gtextC(c, k, TILE_W - 7, 18 - oy, &VT20, C_MUTED, C_CARD, R_BASELINE);
   }
-  if (p.waiting && !p.working)
-    drawBubble(c, mx + 40, 3 - oy, true);
-  int tw = TILE_W - 2; // between the rims: 9 / 11 letters of VT25 (12 of VT20)
-  // two lines by baseline: name capitals 30..44, then the activity (VT25
-  // capitals 46..60 in a 113 px tile, VT20 48..59 in a 100 px one so
-  // "trabalhando" fits; descenders end above the bar at 65)
-  ui::gtextC(c, fitName(p.name, tw).c_str(), TILE_W / 2, 44 - oy, &VT25,
-             on ? C_TEXT : C_NAME_IDLE, C_CARD, C_BASELINE);
+  int tw = TILE_W - 14; // the text column: 10 / 12 letters of VT20, 12 / 14 of VT18
+  // left-aligned by baseline: the name (capitals 27..38), then the activity
+  // (capitals 44..54); descenders end above the bar at 62
+  ui::gtextC(c, fitName(p.name, tw, &VT20).c_str(), 7, 38 - oy, &VT20,
+             on ? C_TEXT : C_NAME_IDLE, C_CARD, L_BASELINE);
   uint16_t col = p.working ? C_CORAL : (p.waiting ? C_AMBER : C_MUTED);
-  bool narrow = TILE_W < 110;
-  ui::gtextClampC(c, p.act.c_str(), TILE_W / 2, (narrow ? 59 : 60) - oy,
-                  narrow ? &VT20 : &VT25, col, C_CARD, C_BASELINE, tw);
-  drawActBar(c, 8, BAR_Y - oy, p, 0);
+  ui::gtextClampC(c, p.act.c_str(), 7, 54 - oy, &VT18, col, C_CARD, L_BASELINE, tw);
+  drawActBar(c, 7, BAR_Y - oy, p, 0);
 }
 
-static void drawBottomBar(TFT_eSPI &t, bool hasNext) {
+// "Métricas" with a bar-chart icon; "Próx" with the page counter after it
+static void drawBottomBar(TFT_eSPI &t, int page, int pages) {
   t.fillRect(0, deckHomeBtn.y - 4, t.width(), t.height() - deckHomeBtn.y + 4, C_BG);
+  bool hasNext = pages > 1;
   deckHomeBtn.w = hasNext ? deckNextBtn.w : t.width() - 2 * GRID_X;
-  ui::drawButton(deckHomeBtn, "Métricas", C_BG);
+  const ui::Rect &h = deckHomeBtn;
+  ui::drawButton(h, "", C_BG);
+  int lw = ui::textW("Métricas", &Silk16), x = h.x + (h.w - lw - 16) / 2, cy = h.y + h.h / 2;
+  for (int b = 0; b < 3; b++) // three bars, 3 px wide, 4 / 7 / 10 px tall
+    t.fillRect(x + b * 4, cy + 5 - (4 + 3 * b), 3, 4 + 3 * b, C_CORAL);
+  ui::gtext("Métricas", x + 16, ui::capMid(&Silk16, cy), &Silk16, C_TEXT, C_BG, L_BASELINE);
   if (!hasNext)
     return;
   const ui::Rect &n = deckNextBtn;
-  ui::drawButton(n, "Próx", C_BG, C_CORAL, C_CORAL);
-  int ax = n.x + n.w / 2 + 34, ay = n.y + n.h / 2; // an arrow after the label
-  t.fillTriangle(ax, ay - 6, ax, ay + 6, ax + 7, ay, C_CORAL);
+  ui::drawButton(n, "", C_BG);
+  char pg[8];
+  snprintf(pg, sizeof(pg), "%d/%d", page + 1, pages);
+  int pw = ui::textW("Próx", &Silk16), qw = ui::textW(pg, &VT20);
+  int nx = n.x + (n.w - pw - 8 - qw) / 2;
+  ui::gtext("Próx", nx, ui::capMid(&Silk16, n.y + n.h / 2), &Silk16, C_TEXT, C_BG, L_BASELINE);
+  ui::gtext(pg, nx + pw + 8, ui::capMid(&VT20, n.y + n.h / 2), &VT20, C_MUTED, C_BG,
+            L_BASELINE);
+}
+
+// the header: the title, the count (or "sem PC") right after it, and the
+// battery + link mark on the right as on a project's top bar
+static void drawDeckHeader(TFT_eSPI &t, const char *note, uint16_t noteCol, bool full) {
+  int nx = 10 + ui::textW("Agentes", &Silk16) + 10;
+  if (full) {
+    t.fillRect(0, 0, t.width(), HEAD_H, C_BG);
+    ui::gtext("Agentes", 10, 20, &Silk16, C_CORAL, C_BG, L_BASELINE);
+    t.drawFastHLine(8, HEAD_H, t.width() - 16, C_LINE);
+  }
+  int rx = t.width() - 62; // up to the battery
+  ui::blitText(nx, 4, rx - nx, 24, note, nx, 22, &VT20, noteCol, C_BG, L_BASELINE, rx - nx);
+  renderBattery();
+  t.fillRect(t.width() - 24, 11, 12, 10, C_BG);
+  ui::drawSignal(t, t.width() - 24, 12, net::hub.state().linkUp);
 }
 
 void renderDeck(int page, bool full) {
@@ -142,23 +166,18 @@ void renderDeck(int page, bool full) {
   char note[16];
   if (!s.linkUp)
     snprintf(note, sizeof(note), "sem PC");
-  else if (pages > 1)
-    snprintf(note, sizeof(note), "%d/%d", page + 1, pages);
   else
     snprintf(note, sizeof(note), "%u %s", (unsigned)s.projN,
              s.projN == 1 ? "ativo" : "ativos");
-  uint16_t noteCol = s.linkUp ? C_MUTED : C_CORAL;
+  uint16_t noteCol = s.linkUp ? C_MUTED : C_NO;
   if (full) {
     t.fillScreen(C_BG);
-    drawHeader("Agentes", note, noteCol);
-    drawBottomBar(t, pages > 1);
-  } else {
-    ui::blitText(W - 110, 2, 102, 26, note, W - 10, 22, &VT25, noteCol, C_BG,
-                 R_BASELINE, 100);
+    drawBottomBar(t, page, pages);
   }
+  drawDeckHeader(t, note, noteCol, full);
   static int shownPages = 0;
   if (!full && pages != shownPages)
-    drawBottomBar(t, pages > 1); // "Próx" comes and goes with page 2
+    drawBottomBar(t, page, pages); // "Próx" comes and goes with page 2
   shownPages = pages;
   // the empty picture spans the gaps between tiles, which a tile refresh never
   // paints: wipe it once when the first project arrives
@@ -249,8 +268,8 @@ void animateDeck(int page, uint32_t now) {
     return;
   shown = f;
   TFT_eSPI &t = ui::tft();
-  static TFT_eSprite box(&t); // 44 x 28, kept for the deck's lifetime
-  if (!box.created() && !box.createSprite(44, BOX_H))
+  static TFT_eSprite box(&t); // BOX_W x BOX_H, kept for the deck's lifetime
+  if (!box.created() && !box.createSprite(BOX_W, BOX_H))
     return;
   net::AppState &s = net::hub.state();
   for (int i = 0; i < DECK_PER_PAGE; i++) {
@@ -266,7 +285,7 @@ void animateDeck(int page, uint32_t now) {
       box.pushSprite(x + mx - 4, y + 2);
       drawActBar(t, x + 8, y + BAR_Y, p, f); // each segment painted once: no flicker
     } else if (p.waiting && f % 4 == 0) { // the "!" blinks about once a second
-      drawBubble(t, x + mx + 40, y + 3, (f / 4) % 2 == 0);
+      drawBubble(t, x + TILE_W - 20, y + 4, (f / 4) % 2 == 0);
     }
   }
 }

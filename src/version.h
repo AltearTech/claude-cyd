@@ -4,4 +4,4 @@
 // images it carries (buddy_firmware/manifest.json, written from this line by
 // the PC installer) and offers to update an older board. Bump it with every
 // release that boards should get.
-#define FW_VERSION "1.4.0" // 1.4.0: new look (segmented gauges, Tendências); 1.3.1: no PC user folder in the image; 1.3.0: updates over WiFi
+#define FW_VERSION "1.4.1" // 1.4.1: screens as in the mockup (Clawd top left, icons); 1.4.0: new look (segmented gauges, Tendências); 1.3.1: no PC user folder in the image; 1.3.0: updates over WiFi

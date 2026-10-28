@@ -9,7 +9,8 @@
 namespace screens {
 
 ui::Rect connWifiBtn, connBottomBtn; // set by renderConnect() for the orientation
-static const ui::Rect CABLE_CARD = {163, 124, 151, 64}; // lying down: a hint, not a button
+// the cable card: a hint, not a button (set by renderConnect for the orientation)
+static ui::Rect CABLE_CARD = {163, 92, 151, 96};
 
 // a centred VT323 line, its capitals centred on cy (a network name can be
 // 32 letters: clamped to the screen)
@@ -84,6 +85,18 @@ static void option(const ui::Rect &r, void (*icon)(int, int, uint16_t),
             R_BASELINE);
 }
 
+// the cable: a grey card beside (under, standing) the WiFi choice
+static void drawCableCard(TFT_eSPI &t) {
+  const ui::Rect &c = CABLE_CARD;
+  int top = c.y + c.h / 3 + 1, bot = c.y + c.h * 2 / 3 + 1;
+  ui::drawPanel(t, c.x, c.y, c.w, c.h, 8, C_BG, C_EDGE);
+  plugIcon(c.x + 12, c.y + (c.h - 22) / 2, C_MUTED);
+  ui::gtext("Cabo USB", c.x + 44, ui::capMid(&Silk16, top), &Silk16, C_TEXT, C_BG,
+            L_BASELINE);
+  ui::gtext("ligue no PC", c.x + 44, ui::capMid(&VT20, bot), &VT20, C_MUTED, C_BG,
+            L_BASELINE);
+}
+
 static void drawChoose() {
   TFT_eSPI &t = ui::tft();
   net::AppState &s = net::hub.state();
@@ -105,30 +118,24 @@ static void drawChoose() {
       line("sem resposta", 136, C_MUTED);
     }
     option(connWifiBtn, wifiIcon, "WiFi", "pelo celular");
-    line("ou ligue o cabo USB", 232, C_MUTED);
+    drawCableCard(t);
     ui::drawButton(connBottomBtn, "< Voltar", C_BG);
     return;
   }
-  ui::drawMascot(t, 136, 42, 4, C_IDLE);
-  t.fillRect(140, 73, 40, 3, C_LINE); // his shadow
-  t.fillRoundRect(188, 34, 18, 18, 3, C_TEXT);
-  ui::gtext("?", 197, ui::capMid(&Silk16, 43), &Silk16, C_BG, C_TEXT, C_BASELINE);
+  // lying down: Clawd (grey: no PC) left of the two lines, the two cards
+  // side by side under them
+  ui::drawMascot(t, 12, 44, 4, C_IDLE);
+  t.fillRect(16, 75, 40, 3, C_LINE); // his shadow
   if (s.linkUp) {
     String via = String("ligada via ") + s.links;
-    line(via.c_str(), 88, C_TEXT);
-    line("para ligar sem o cabo:", 110, C_MUTED);
+    text(via.c_str(), 72, 50, &VT25, C_TEXT);
+    text("para ligar sem o cabo:", 72, 74, &VT20, C_MUTED);
   } else {
-    line("Nenhum PC encontrado", 88, C_TEXT);
-    line("USB e WiFi sem resposta", 110, C_MUTED);
+    text("Nenhum PC encontrado", 72, 50, &VT25, C_TEXT);
+    text("USB e WiFi sem resposta", 72, 74, &VT20, C_MUTED);
   }
   option(connWifiBtn, wifiIcon, "WiFi", "pelo celular");
-  const ui::Rect &c = CABLE_CARD;
-  ui::drawPanel(t, c.x, c.y, c.w, c.h, 8, C_BG, C_EDGE);
-  plugIcon(c.x + 12, c.y + 21, C_MUTED);
-  ui::gtext("Cabo USB", c.x + 42, ui::capMid(&Silk16, c.y + 22), &Silk16, C_MUTED,
-            C_BG, L_BASELINE);
-  ui::gtext("ligue no PC", c.x + 42, ui::capMid(&VT20, c.y + 44), &VT20, C_MUTED,
-            C_BG, L_BASELINE);
+  drawCableCard(t);
   ui::drawButton(connBottomBtn, "< Voltar", C_BG);
 }
 
@@ -256,7 +263,8 @@ static void drawDone(const ConnView &) {
 
 void renderConnect(const ConnView &v, bool full) {
   TFT_eSPI &t = ui::tft();
-  connWifiBtn = ui::landscape() ? ui::Rect{6, 124, 151, 64} : ui::Rect{6, 152, 228, 52};
+  connWifiBtn = ui::landscape() ? ui::Rect{6, 92, 151, 96} : ui::Rect{6, 150, 228, 52};
+  CABLE_CARD = ui::landscape() ? ui::Rect{163, 92, 151, 96} : ui::Rect{6, 208, 228, 52};
   connBottomBtn = {6, t.height() - 44, t.width() - 12, 40};
   if (full && v.step != CONN_WIFI_PHONE)
     t.fillScreen(C_BG);
@@ -284,25 +292,27 @@ void renderUpdating(const char *what, int pct) {
     return;
   }
   TFT_eSPI &t = ui::tft();
-  int W = t.width(), H = t.height(), cy = H / 2;
-  int bx = 20, bw = W - 40, by = cy + 22, bh = 14, segs = 25;
-  if (what != shown) {
+  int W = t.width(), H = t.height();
+  int bx = 10, bw = W - 20, by = 104, bh = 16, segs = 25;
+  if (what != shown) { // the header, the part's name and the warning box
     shown = what;
     lit = -1;
     t.fillScreen(C_BG);
-    ui::drawMascot(t, W / 2 - 30, cy - 92, 5, C_CORAL);
-    ui::gtext("Atualizando", W / 2, ui::capMid(&Silk24, cy - 22), &Silk24, C_CORAL,
-              C_BG, C_BASELINE);
-    line((String(what) + " pelo WiFi").c_str(), cy + 4, C_TEXT);
-    line("não desligue a placa", H - 22, C_AMBER);
+    drawHeader("Atualizando", "pelo WiFi");
+    ui::gtext(what, bx, ui::capMid(&VT25, 70), &VT25, C_TEXT, C_BG, L_BASELINE);
+    ui::Rect box = {6, H - 46, W - 12, 40};
+    ui::drawPanel(t, box.x, box.y, box.w, box.h, 8, C_BG, C_AMBER);
+    t.drawRoundRect(box.x + 1, box.y + 1, box.w - 2, box.h - 2, 7, C_AMBER);
+    ui::gtext("Não desligue", W / 2, ui::capMid(&Silk16, box.y + box.h / 2), &Silk16,
+              C_AMBER, C_BG, C_BASELINE);
   }
   int on = pct * segs / 100;
   ui::segBar(t, bx, by, bw, bh, segs, on, C_CORAL, lit, 3);
   lit = on;
   char b[8];
   snprintf(b, sizeof(b), "%d%%", pct);
-  ui::blitText(W / 2 - 30, by + bh + 4, 60, 22, b, W / 2,
-               ui::capMid(&VT25, by + bh + 15), &VT25, C_TEXT, C_BG, C_BASELINE, 60);
+  ui::blitText(W - 110, 44, 100, 48, b, W - bx, ui::capMid(&VT50, 70), &VT50, C_CORAL, C_BG,
+               R_BASELINE, 100);
 }
 
 } // namespace screens

@@ -15,30 +15,41 @@ using namespace ui;
 
 namespace screens {
 
-// Lying down, the left column holds the state label, Clawd, the sessions line
-// and the ações / turnos / tempo card, the right column the "Hoje" card with
-// today's tokens and the 7-day bars (or, on your turn, the message + Entendi).
-// Standing, the two cards stack under Clawd at the full width.
+// Clawd sits top left (top centre standing, render::layoutRegion); beside him
+// (under him standing) the text column: the state chip, the verb big, the
+// sessions line and the ritmo pips. Under both, the two cards side by side
+// (stacked standing): "Hoje" with today's tokens and the 7-day bars, and
+// ações / turnos / tempo. On your turn the column says why and Entendi takes
+// the cards' place.
 struct Geo {
-  int colW;                                // Clawd's column (all of it standing)
-  ui::Rect c1;                             // "Hoje": the number + the 7-day bars
-  ui::Rect tok;                            // the number's cell...
-  int tokX, tokBase, tokMax;               // ... its x, baseline and width
+  int colX, colW;   // the text column: left edge (its centre standing), width
+  bool centre;      // standing: the column is centred under Clawd
+  int chipY;        // the state chip's top
+  int verbCy, subCy, pipY; // verb / sessions capital centres, ritmo row top
+  int msgCy[3];     // your turn: the message lines' centres (0 = unused)
+  ui::Rect c1;      // "Hoje": the number + the 7-day bars
+  int lblCy;        // its labels' centre line
+  ui::Rect tok;     // the number's cell...
+  int tokX, tokCy, tokMax; // ... its x, capital centre and width
   ui::Rect bars;
   int barStep, barW;
-  ui::Rect c2;                             // ações / turnos / tempo
-  int cellX[3], cellHalf, valY, valBase;   // column centres, value cells
-  int lblCy;                               // the labels' capital centre line
-  const GFXfont *lbl, *sub;                // labels' font, the sessions line's
+  ui::Rect c2;      // ações / turnos / tempo
+  bool rows;        // as three rows (lying down) or three columns (standing)
+  int cell[3];      // row centre lines, or column centres
+  int c2LblCy, c2ValCy; // columns: the labels' and values' centre lines
 };
-static const Geo LAND = {166, {168, 36, 148, 200}, {172, 60, 140, 48}, 176, 98, 134,
-                         {178, 128, 128, 92}, 19, 14, {4, 172, 158, 64},
-                         {30, 83, 136}, 25, 200, 219, 188, &VT20, &VT20};
-static const Geo PORT = {240, {6, 184, 228, 68}, {12, 206, 132, 44}, 14, 240, 130,
-                         {148, 208, 74, 36}, 11, 8, {6, 258, 228, 56},
-                         {44, 120, 196}, 36, 282, 299, 270, &Silk16, &VT25};
+static const Geo LAND = {126, 190, false, 38, 72, 100, 112, {64, 88, 112},
+                         {4, 126, 154, 110}, 140, {8, 158, 98, 44}, 14, 180, 92,
+                         {108, 164, 44, 60}, 6, 4,
+                         {162, 126, 154, 110}, true, {144, 180, 216}, 0, 0};
+static const Geo PORT = {120, 228, true, 126, 162, 188, 198, {164, 190, 0},
+                         {4, 208, 232, 56}, 220, {8, 230, 150, 32}, 14, 246, 140,
+                         {168, 222, 60, 36}, 9, 6,
+                         {4, 268, 232, 48}, false, {43, 120, 197}, 280, 302};
 static const Geo &G() { return landscape() ? LAND : PORT; }
-static int subY() { return render::REG_Y + render::REG_H; } // the sessions line
+static int colLeft() { return G().centre ? G().colX - G().colW / 2 : G().colX; }
+static bool yourTurn = false; // set by renderStatic: the column holds a message
+                              // (your turn, or asleep), no cards under it
 
 // rotating "busy" verb / idle line indices, advanced by the loop's sync signals
 static int verbIdx = 0;
@@ -141,7 +152,7 @@ static void drawLink(TFT_eSPI &t, bool up) {
   drawSignal(t, x, 12, up);
 }
 
-static void drawTopBar() {
+void renderTopBar() {
   TFT_eSPI &t = tft();
   net::AppState &s = net::hub.state();
   t.fillRect(0, 0, t.width(), HEAD_H, C_BG);
@@ -150,13 +161,40 @@ static void drawTopBar() {
              t.width() - 76); // up to the battery
   renderBattery();
   drawLink(t, s.linkUp);
+  t.drawFastHLine(8, HEAD_H, t.width() - 16, C_LINE);
+}
+
+// the chip on screen: repainted only when its word or colour moves (the
+// verb under it rotates every few seconds)
+static String chipShown;
+static uint16_t chipCol = 0;
+static int pipsShown = -1;
+
+// the verb under the chip: the busy whimsy / the tool's verb / the idle line;
+// other states have just their chip
+static const char *verbText(const char *st) {
+  return !strcmp(st, "busy") || isWork(st) || !strcmp(st, "idle") ? labelText(st) : "";
 }
 
 void renderHeadline(const char *st) {
-  int w = G().colW - 8;
-  blitText(4, HEAD_H + 4, w, 20, labelText(st), G().colW / 2,
-           capMid(&Silk16, HEAD_H + 14), &Silk16, stateColor(st), C_BG,
-           C_BASELINE, w);
+  TFT_eSPI &t = tft();
+  const Geo &g = G();
+  const char *chip = stateLabel(st);
+  uint16_t col = stateColor(st);
+  if (chipShown != chip || chipCol != col) {
+    chipShown = chip;
+    chipCol = col;
+    t.fillRect(colLeft(), g.chipY, g.colW, CHIP_H, C_BG);
+    int w = textW(chip, &Silk16) + 12;
+    drawChip(t, g.centre ? g.colX - w / 2 : g.colX, g.chipY, chip, col, true);
+  }
+  if (yourTurn)
+    return; // the column holds the message
+  static const GFXfont *const VERB[] = {&VT50, &VT25, &VT20};
+  const char *v = verbText(st);
+  const GFXfont *f = fitFont(v, g.colW, VERB, 3);
+  blitText(colLeft(), g.verbCy - 22, g.colW, 44, v, g.colX, capMid(f, g.verbCy), f, col,
+           C_BG, g.centre ? C_BASELINE : L_BASELINE, g.colW);
 }
 
 void renderStatusBar(const char *st) {
@@ -164,15 +202,34 @@ void renderStatusBar(const char *st) {
   drawLink(tft(), net::hub.state().linkUp);
 }
 
+// ritmo: five squares lit by the hook's tool calls in the last minute.
+// shortcut: 1 + burst / 3 (burst 12+ lights all five), retune if it reads off
+static void drawPips(bool force) {
+  if (yourTurn)
+    return;
+  int burst = net::hub.state().burst;
+  int lit = burst <= 0 ? 0 : min(5, 1 + burst / 3);
+  if (!force && lit == pipsShown)
+    return;
+  pipsShown = lit;
+  const Geo &g = G();
+  int w = 5 * 8 + 4 * 4, x = g.centre ? g.colX - w / 2 : g.colX;
+  for (int i = 0; i < 5; i++)
+    tft().fillRect(x + i * 12, g.pipY, 8, 8, i < lit ? C_CORAL : C_TRACK);
+}
+
 void renderQueue() {
+  if (yourTurn)
+    return;
   Nums n = nums();
   char b[40];
   int k = snprintf(b, sizeof(b), "%d %s", n.sess, n.sess == 1 ? "sessão" : "sessões");
   if (n.agents > 0 && k < (int)sizeof(b))
     snprintf(b + k, sizeof(b) - k, " · %d subag.", n.agents);
   const Geo &g = G();
-  blitText(4, subY() + 1, g.colW - 8, 22, b, g.colW / 2, capMid(g.sub, subY() + 10),
-           g.sub, C_MUTED, C_BG, C_BASELINE, g.colW - 8);
+  blitText(colLeft(), g.subCy - 11, g.colW, 22, b, g.colX, capMid(&VT20, g.subCy), &VT20,
+           C_TEXT, C_BG, g.centre ? C_BASELINE : L_BASELINE, g.colW);
+  drawPips(false);
 }
 
 // ---- the two cards ----
@@ -193,14 +250,27 @@ static void drawValues(bool force) {
   formatStats(v);
   const StatText &p = prevStats;
   const Geo &g = G();
-  if (force || strcmp(v.tok, p.tok))
-    blitText(g.tok.x, g.tok.y, g.tok.w, g.tok.h, v.tok, g.tokX, g.tokBase, &VT50,
+  if (force || strcmp(v.tok, p.tok)) {
+    static const GFXfont *const TOK[] = {&VT50, &VT25};
+    const GFXfont *f = fitFont(v.tok, g.tokMax, TOK, 2);
+    blitText(g.tok.x, g.tok.y, g.tok.w, g.tok.h, v.tok, g.tokX, capMid(f, g.tokCy), f,
              C_TEXT, C_CARD, L_BASELINE, g.tokMax);
+  }
   const char *cell[3] = {v.nt, v.nu, v.dur}, *was[3] = {p.nt, p.nu, p.dur};
-  for (int i = 0; i < 3; i++)
-    if (force || strcmp(cell[i], was[i]))
-      blitText(g.cellX[i] - g.cellHalf, g.valY, 2 * g.cellHalf, 24, cell[i], g.cellX[i],
-               g.valBase, &VT25, C_TEXT, C_CARD, C_BASELINE, 2 * g.cellHalf);
+  const ui::Rect &c2 = g.c2;
+  for (int i = 0; i < 3; i++) {
+    if (!force && !strcmp(cell[i], was[i]))
+      continue;
+    if (g.rows) { // right-aligned on its row, past the label
+      int rx = c2.x + c2.w - 10, w = c2.w - 86;
+      blitText(rx - w, g.cell[i] - 12, w, 24, cell[i], rx, capMid(&VT25, g.cell[i]), &VT25,
+               C_TEXT, C_CARD, R_BASELINE, w);
+    } else { // centred under its label
+      int w = c2.w / 3 - 8;
+      blitText(g.cell[i] - w / 2, g.c2ValCy - 12, w, 24, cell[i], g.cell[i],
+               capMid(&VT25, g.c2ValCy), &VT25, C_TEXT, C_CARD, C_BASELINE, w);
+    }
+  }
   prevStats = v;
 }
 
@@ -249,45 +319,75 @@ static void drawCards() {
   const Geo &g = G();
   const ui::Rect &c1 = g.c1, &c2 = g.c2;
   drawPanel(t, c1.x, c1.y, c1.w, c1.h, 8, C_CARD, C_EDGE);
-  gtext("Hoje", c1.x + 10, c1.y + 17, &Silk16, C_MUTED, C_CARD, L_BASELINE);
-  gtext("7 dias", c1.x + c1.w - 10, c1.y + 17, &Silk16, C_DIM, C_CARD, R_BASELINE);
+  gtext("Hoje", c1.x + 10, capMid(&Silk16, g.lblCy), &Silk16, C_MUTED, C_CARD, L_BASELINE);
+  gtext("7 dias", c1.x + c1.w - 10, capMid(&Silk16, g.lblCy), &Silk16, C_DIM, C_CARD,
+        R_BASELINE);
   drawPanel(t, c2.x, c2.y, c2.w, c2.h, 8, C_CARD, C_EDGE);
-  t.drawFastVLine((g.cellX[0] + g.cellX[1]) / 2, c2.y + 8, c2.h - 16, C_EDGE);
-  t.drawFastVLine((g.cellX[1] + g.cellX[2]) / 2, c2.y + 8, c2.h - 16, C_EDGE);
   static const char *const LBL[3] = {"ações", "turnos", "tempo"};
-  for (int i = 0; i < 3; i++) // 6 letters of VT20 fit a 52 px cell; Silkscreen 76
-    gtext(LBL[i], g.cellX[i], capMid(g.lbl, g.lblCy), g.lbl, C_MUTED, C_CARD,
-          C_BASELINE);
+  for (int i = 0; i < 3; i++) {
+    if (g.rows) { // label left on its row, a divider under all but the last
+      gtext(LBL[i], c2.x + 10, capMid(&Silk16, g.cell[i]), &Silk16, C_MUTED, C_CARD,
+            L_BASELINE);
+      if (i < 2)
+        t.drawFastHLine(c2.x + 8, (g.cell[i] + g.cell[i + 1]) / 2, c2.w - 16, C_LINE);
+    } else { // label over its value, dividers between the columns
+      gtext(LBL[i], g.cell[i], capMid(&Silk16, g.c2LblCy), &Silk16, C_MUTED, C_CARD,
+            C_BASELINE);
+      if (i < 2)
+        t.drawFastVLine((g.cell[i] + g.cell[i + 1]) / 2, c2.y + 8, c2.h - 16, C_LINE);
+    }
+  }
   drawValues(true);
   drawBars();
 }
 
+// black out everything under the top bar but Clawd's region (his own)
+static void clearAroundClawd() {
+  TFT_eSPI &t = tft();
+  int W = t.width(), H = t.height();
+  int x = render::REG_X, y = render::REG_Y, w = render::REG_W, h = render::REG_H;
+  t.fillRect(0, HEAD_H + 1, W, y - HEAD_H - 1, C_BG);
+  t.fillRect(0, y, x, h, C_BG);
+  t.fillRect(x + w, y, W - x - w, h, C_BG);
+  t.fillRect(0, y + h, W, H - y - h, C_BG);
+}
+
 void renderStatic(const char *st) {
   TFT_eSPI &t = tft();
-  int W = t.width(), H = t.height(), colW = G().colW, sub = subY();
-  drawTopBar();
-  t.fillRect(0, HEAD_H, colW, render::REG_Y - HEAD_H, C_BG); // Clawd's region is his own
+  const Geo &g = G();
+  renderTopBar();
+  clearAroundClawd();
+  bool asleep = !strcmp(st, "sleep");
+  yourTurn = needsYou(st) || asleep;
+  chipShown = ""; // the chip and the pips in full
+  pipsShown = -1;
   renderHeadline(st);
-  t.fillRect(0, sub, colW, H - sub, C_BG);
-  t.fillRect(colW, HEAD_H, W - colW, H - HEAD_H, C_BG); // the right column (lying down)
-  renderQueue();
-  if (needsYou(st)) { // your turn: the cards give way to the acknowledge button
+  if (asleep) { // nobody at the PC: a quiet screen, no numbers
+    static const char *const L[3] = {"o Claude", "não está", "em uso"};
+    static const char *const P[3] = {"o Claude não está", "em uso", ""};
+    const char *const *m = landscape() ? L : P;
+    for (int i = 0; i < 3 && g.msgCy[i]; i++)
+      gtext(m[i], g.colX, capMid(&VT25, g.msgCy[i]), &VT25, C_MUTED, C_BG,
+            g.centre ? C_BASELINE : L_BASELINE);
+    return;
+  }
+  if (yourTurn) { // the column says why; Entendi takes the cards' place
     bool done = !strcmp(st, "attention"); // finished, vs. asking (Notification)
-    if (landscape()) { // three lines over Entendi, in the right column
-      static const char *const DONE[3] = {"o Claude", "terminou e", "espera você"};
-      static const char *const ASK[3] = {"o Claude", "precisa", "de você"};
-      for (int i = 0; i < 3; i++)
-        gtext((done ? DONE : ASK)[i], G().c1.x + 6, capMid(&VT25, 62 + i * 26), &VT25,
-              i == 2 ? C_AMBER : C_TEXT, C_BG, L_BASELINE);
-    } else {
-      gtext(done ? "o Claude terminou" : "o Claude precisa", W / 2,
-            capMid(&VT25, 196), &VT25, C_TEXT, C_BG, C_BASELINE);
-      gtext(done ? "e espera você" : "de você", W / 2, capMid(&VT25, 220), &VT25,
-            C_AMBER, C_BG, C_BASELINE);
+    static const char *const DONE_L[3] = {"o Claude", "terminou e", "espera você"};
+    static const char *const ASK_L[3] = {"o Claude", "precisa", "de você"};
+    static const char *const DONE_P[3] = {"o Claude terminou", "e espera você", ""};
+    static const char *const ASK_P[3] = {"o Claude precisa", "de você", ""};
+    const char *const *m = landscape() ? (done ? DONE_L : ASK_L) : (done ? DONE_P : ASK_P);
+    for (int i = 0; i < 3 && g.msgCy[i]; i++) {
+      bool last = i == 2 || !g.msgCy[i + 1];
+      gtext(m[i], g.colX, capMid(&VT25, g.msgCy[i]), &VT25, last ? C_AMBER : C_TEXT, C_BG,
+            g.centre ? C_BASELINE : L_BASELINE);
     }
     drawButton(ackBtn, "Entendi", C_CORAL, C_BG, C_CORAL);
     return;
   }
+  renderQueue();
+  drawPips(true);
   drawCards();
 }
 
@@ -313,8 +413,9 @@ void rollStats(uint32_t now, const char *st) {
     lastDurSec = durSec;
     ch = true;
   }
-  if (needsYou(st)) // no cards on the your-turn screen
+  if (yourTurn || needsYou(st)) // no cards on the your-turn screen
     return;
+  drawPips(false);
   if (ch)
     drawValues(false);
   // the bars follow today's total, at most once a second

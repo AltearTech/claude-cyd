@@ -17,6 +17,10 @@ namespace screens {
 // repaint flashes, so callers reserve it for real layout changes.
 void renderStatic(const char *st);
 
+// The top bar alone: "< project", the battery and the link mark (Tendências
+// shares it).
+void renderTopBar();
+
 // Update ONLY the state label and the link mark in place (no flash).
 void renderStatusBar(const char *st);
 

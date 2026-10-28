@@ -24,12 +24,12 @@ int REG_X = 0, REG_Y = 54, REG_W = 240, REG_H = 104;
 static int g_shadowY = 98, g_halfA = 46, g_halfB = 54;
 
 void layoutRegion(bool landscape) {
-  if (landscape) { // the left column: 190x140 art -> 130x96
-    REG_X = 4, REG_Y = 54, REG_W = 158, REG_H = 96;
-    g_shadowY = 90, g_halfA = 42, g_halfB = 50;
-  } else { // the whole width: 190x140 art -> 141x104
-    REG_X = 0, REG_Y = 54, REG_W = 240, REG_H = 104;
-    g_shadowY = 98, g_halfA = 46, g_halfB = 54;
+  if (landscape) { // top left, the text column beside: 190x140 art -> 116x85
+    REG_X = 4, REG_Y = 34, REG_W = 118, REG_H = 86;
+    g_shadowY = 80, g_halfA = 34, g_halfB = 40;
+  } else { // top centre, the text column under: 190x140 art -> 119x88
+    REG_X = 60, REG_Y = 34, REG_W = 120, REG_H = 88;
+    g_shadowY = 82, g_halfA = 34, g_halfB = 40;
   }
 }
 
@@ -205,7 +205,7 @@ bool Character::openCurrent() {
     int cw = gif.getCanvasWidth(), ch = gif.getCanvasHeight();
     if (cw <= 0) cw = 120;
     if (ch <= 0) ch = 120;
-    int sxx = (BOX_W << 8) / cw, syy = (REG_H << 8) / ch;
+    int sxx = (min(BOX_W, REG_W) << 8) / cw, syy = (REG_H << 8) / ch;
     g_sxBase = sxx < syy ? sxx : syy; // fill the box, keep aspect (up or down)
     if (g_sxBase < 16) g_sxBase = 16;
     g_sx256 = g_sxBase; // update() shrinks this while a state-entry pop plays

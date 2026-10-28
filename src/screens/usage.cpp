@@ -1,6 +1,7 @@
 #include "usage.h"
 #include "layout.h"
 #include "app/history.h"
+#include "home.h"
 #include "net/hub.h"
 #include "ui/text.h"
 #include "ui/theme.h"
@@ -155,9 +156,13 @@ void renderTrends() {
   bool land = ui::landscape();
   usageBackBtn = {0, 0, W, HEAD_H}; // the header goes back
   t.fillScreen(C_BG);
-  drawHeader("< Tendências", "14 dias");
+  renderTopBar(); // "< project", battery, link: the project's own page
   int cx = 4, cy = 34, cw = W - 8, ch = H - cy - 4;
   ui::drawPanel(t, cx, cy, cw, ch, 8, C_CARD, C_EDGE);
+  ui::gtext("14 dias", cx + 10, ui::capMid(&Silk16, cy + 13), &Silk16, C_MUTED, C_CARD,
+            L_BASELINE);
+  ui::gtext("tokens/dia", cx + cw - 10, ui::capMid(&VT18, cy + 13), &VT18, C_MUTED, C_CARD,
+            R_BASELINE);
   // the last 14 records, oldest left; shortcut: a slot per day the PC
   // reported, so days the device slept through leave no gap
   int n;
@@ -174,7 +179,7 @@ void renderTrends() {
     }
   }
   int bx = cx + 10, bw = cw - 20, gap = 4;
-  int barTop = cy + 12, barH = land ? 102 : 146, base = barTop + barH;
+  int barTop = cy + 28, barH = land ? 88 : 132, base = barTop + barH;
   for (int slot = 0; slot < 14; slot++) {
     int i = slot - (14 - show); // the newest record lands in the last slot
     int sx = bx + slot * (bw + gap) / 14, ex = bx + (slot + 1) * (bw + gap) / 14 - gap;

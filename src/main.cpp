@@ -1037,8 +1037,8 @@ void loop() {
   // only what differs (status dot+label, headline) in place via sprites: no blank
   // frame, no flash.
   static String last = "?";
-  auto cardLayout = [](const char *s) {
-    return strcmp(s, "attention") && strcmp(s, "notification");
+  auto cardLayout = [](const char *s) { // your turn and asleep have no cards
+    return strcmp(s, "attention") && strcmp(s, "notification") && strcmp(s, "sleep");
   };
   bool firstDraw = (last == "?");
   bool layoutChanged = firstDraw || (cardLayout(last.c_str()) != cardLayout(st));

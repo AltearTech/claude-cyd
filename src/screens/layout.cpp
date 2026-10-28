@@ -26,7 +26,7 @@ void computeButtons(TFT_eSPI &t) {
     static const int ROW_OF[6] = {2, 1, 0, 0, 1, 2}, COL_OF[6] = {0, 0, 0, 1, 1, 1};
     for (int i = 0; i < 6; i++)
       setBtns[i] = {m + COL_OF[i] * (half + m), CONTENT_Y + ROW_OF[i] * 54, half, 48};
-    ackBtn = {168, H - 56 - 4, W - 168 - 4, 56}; // the right column, at the bottom
+    ackBtn = {m, H - 48 - 4, W - 2 * m, 48}; // the whole width, at the bottom
     return;
   }
   // full width, Permitir on top and the bigger one, Negar at the very bottom
@@ -41,7 +41,7 @@ void computeButtons(TFT_eSPI &t) {
   static const int ROW_OF[6] = {4, 2, 0, 1, 3, 5};
   for (int i = 0; i < 6; i++)
     setBtns[i] = {m, CONTENT_Y + ROW_OF[i] * 42, W - 2 * m, 40};
-  ackBtn = {30, 244, W - 60, 48};
+  ackBtn = {m, H - 50 - 6, W - 2 * m, 50};
 }
 
 void drawHeader(const char *title, const char *note, uint16_t noteCol,
