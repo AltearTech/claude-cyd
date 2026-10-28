@@ -249,6 +249,18 @@ class TestHookToBridge(_TmpDir):
             d = json.loads(self.link.slot.take())["d"]
             self.assertEqual(d.get("act"), act, tool)
 
+    def test_subagent_events_leave_the_state_alone(self):
+        self._cfg(debug_hooks=True)
+        with mock.patch.object(bh, "DEBUG_LOG", self.path("debug.jsonl")):
+            for evt in ("SubagentStart", "SubagentStop"):
+                self._run({"hook_event_name": evt, "agent_id": "a1", "agent_type": "Explore"})
+            self.assertIsNone(self.link.slot.take())  # no "running: 0" flicker
+            with open(bh.DEBUG_LOG, encoding="utf-8") as f:
+                self.assertEqual([json.loads(x)["in"]["agent_id"] for x in f], ["a1", "a1"])
+        self._run({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertEqual((d["running"], d["fx"]), (1, "error"))
+
     def test_event_reaches_bridge_with_token_and_budget(self):
         self._cfg(budget=123)
         self.append("s1", _line("a", 42, tools=1))

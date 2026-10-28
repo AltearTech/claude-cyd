@@ -34,20 +34,31 @@ uma cor própria; subagentes da mesma demanda têm a mesma cor.
   num envelope novo, `subs`. Isso funciona igual pelo cabo, pelo WiFi e pela
   internet.
 
-## O que os hooks dão (docs do Claude Code; conferir na Fase 0)
+## O que os hooks dão (conferido na Fase 0, Claude Code em 2026-10-28)
+
+Log real de uma sessão com dois subagentes em segundo plano, um com uma falha:
 
 - Dentro de um subagente, `PreToolUse` / `PostToolUse` / `PostToolUseFailure`
-  trazem `agent_id` e `agent_type`. Sem `agent_id`, a ação é da própria sessão.
-- `SubagentStart`: `agent_id` e `agent_type`. `SubagentStop`: os mesmos,
-  mais `agent_transcript_path` e `last_assistant_message`.
-- O `PreToolUse` da ferramenta `Agent` dá `tool_use_id`,
-  `tool_input.description` e `subagent_type`. O `PostToolUse` dela traz
-  `tool_response.agentId`, mas só em primeiro plano.
-- **Vínculo descrição ↔ agent_id:** não há campo direto. O `SubagentStart`
-  liga com o `Agent` pendente mais antigo da mesma sessão e do mesmo
-  `subagent_type`. O `agentId` do `PostToolUse`, quando vier, confirma.
-- **Incerto:** o `session_id` dentro do subagente (deve ser o da sessão pai)
-  e subagentes em segundo plano. Por isso a Fase 0 vem primeiro.
+  trazem `agent_id` e `agent_type`, e o **`session_id` é o da sessão pai**.
+  Sem `agent_id`, a ação é da própria sessão.
+- O `PostToolUse` da ferramenta `Agent` chega **logo no lançamento** quando ela
+  roda em segundo plano (`tool_response.status` "async_launched", `isAsync`),
+  já com `tool_response.agentId` = o `agent_id` das ações do subagente e a
+  `description`. Então o vínculo descrição ↔ subagente é direto, pelo
+  `tool_use_id`, sem heurística. Em primeiro plano o `PostToolUse` só vem no
+  fim (mesmo `agentId`).
+- `SubagentStart` (`agent_id`, `agent_type`) pode chegar antes ou depois desse
+  `PostToolUse`. `SubagentStop` marca o fim. Esse é o fim de verdade.
+- `PostToolUseFailure` traz `error` (ex.: "Exit code 1 ...") e o mesmo
+  `tool_use_id` do `PreToolUse`.
+- **Bug atual achado:** o hook tira o subagente da fila no `PostToolUse` do
+  `Agent`. Em segundo plano, ele some na hora em que é lançado. A Fase 1
+  passa a encerrar no `SubagentStop`.
+- **O `Stop` da sessão chega com subagentes ainda rodando:** a placa mostraria
+  "sua vez" enquanto eles trabalham. Na Fase 1, uma sessão com subagente vivo
+  conta como trabalhando.
+- Ferramentas internas do app (`SubagentHandback`, `mcp__ccd_*`) também
+  aparecem como execuções. Mostrar como vierem, sem filtro.
 
 ## Restrições
 
@@ -63,12 +74,12 @@ uma cor própria; subagentes da mesma demanda têm a mesma cor.
 
 ### Fase 0: conferir os dados reais
 
-- [ ] `buddy_hook.py`: com `"debug_hooks": true` no `buddy.json`, gravar a
+- [x] `buddy_hook.py`: com `"debug_hooks": true` no `buddy.json`, gravar a
       entrada bruta de cada evento em `~/.claude/buddy_hook_debug.jsonl`
       (`shortcut:` só para diagnóstico, limitado a 2 MB).
-- [ ] Registrar `SubagentStart`, `SubagentStop` e `PostToolUseFailure` em
+- [x] Registrar `SubagentStart`, `SubagentStop` e `PostToolUseFailure` em
       `HOOK_EVENTS` (`buddy_tray.ensure_hooks`) e em `tools/HOOKS.md`.
-- [ ] Rodar uma sessão com 2 subagentes em paralelo (um em segundo plano) e
+- [x] Rodar uma sessão com 2 subagentes em paralelo (um em segundo plano) e
       conferir no log: `agent_id` nas ferramentas, `session_id` do pai,
       `agentId` no `tool_response`, a ordem `SubagentStart` ↔ `PreToolUse
       Agent`. Ajustar a seção acima com o que vier.
@@ -78,8 +89,9 @@ uma cor própria; subagentes da mesma demanda têm a mesma cor.
 - [ ] Hook: em `buddy_queue.json`, guardar por sessão e por subagente as últimas
       5 execuções `[ferramenta, alvo, estado 0 rodando / 1 ok / 2 erro,
       início]`. O alvo vem de `_ask_detail` (comando, arquivo ou URL),
-      cortado com `_screen_text`. Ligar `agent_id` ↔ descrição (ver
-      acima). `SubagentStop` encerra o subagente. Manter a expiração de 30 min.
+      cortado com `_screen_text`. Ligar `agent_id` ↔ descrição pelo
+      `tool_use_id` do `Agent` (ver acima). `SubagentStop` encerra o subagente,
+      e a sessão com subagente vivo conta como trabalhando. Manter a expiração de 30 min.
 - [ ] Hook: cor por projeto (índice 0..5) no fim de cada entrada `pj`, e o
       número da demanda por sessão (ordem de `s0`).
 - [ ] Hook: `POST /subs` para a ponte, só quando os dados mudarem (hash em

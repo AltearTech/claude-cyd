@@ -328,7 +328,8 @@ def restart_bridge():
 # the hooks the CYD needs (docs/INSTALACAO.md §3): every status event async,
 # plus the synchronous AskUserQuestion one; PermissionRequest stays opt-in
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop",
-               "SessionEnd", "Notification")
+               "SessionEnd", "Notification", "PostToolUseFailure", "SubagentStart",
+               "SubagentStop")
 
 
 def hook_command():

@@ -73,6 +73,31 @@ def _http(method, host, path, tok, body=b"", timeout=5):
     return int(parts[1]), rest.partition(b"\r\n\r\n")[2]
 
 
+DEBUG_LOG = os.path.join(os.path.expanduser("~"), ".claude", "buddy_hook_debug.jsonl")
+
+
+def _debug_log(data):
+    """buddy.json "debug_hooks": true -> each hook's raw input, strings cut to
+    300 chars, appended to DEBUG_LOG (local only; for checking what Claude Code
+    sends). shortcut: stops at 2 MB instead of rotating, delete it to resume."""
+    def cut(v):
+        if isinstance(v, str):
+            return v[:300]
+        if isinstance(v, dict):
+            return {k: cut(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [cut(x) for x in v[:20]]
+        return v
+    try:
+        if os.path.exists(DEBUG_LOG) and os.path.getsize(DEBUG_LOG) > 2_000_000:
+            return
+        with open(DEBUG_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(time.time(), 3), "argv": sys.argv[1:],
+                                "in": cut(data)}, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def _cfg_value(key, default=None):
     try:
         with open(CFG, "r", encoding="utf-8") as f:
@@ -192,7 +217,8 @@ def _run_queue(data, evt, act, running, waiting, per=None):
         sessions[sid] = {"p": _project(data), "a": label, "run": bool(running),
                          "k": act if running else "", "w": bool(waiting),
                          "t": now, "s0": s0, "id": str(data.get("session_id") or "")}
-        if tool in ("Agent", "Task") and evt in ("PreToolUse", "PostToolUse"):
+        if tool in ("Agent", "Task") and evt in ("PreToolUse", "PostToolUse",
+                                                 "PostToolUseFailure"):
             key = str(data.get("tool_use_id") or "")
             if evt == "PreToolUse" and key:
                 ti = data.get("tool_input") or {}
@@ -631,6 +657,10 @@ def main():
     # that would otherwise re-assert "running" after the Stop that ended a turn).
     ev_ts = int(time.time() * 1000)
     evt = data.get("hook_event_name", "")
+    if _cfg_value("debug_hooks") is True:
+        _debug_log(data)
+    if evt in ("SubagentStart", "SubagentStop"):
+        return 0  # registered for the subagents screen; not a session state
     try:
         host, tok, spawn, bud = _cfg()
     except Exception:
@@ -695,17 +725,19 @@ def main():
         "ExitPlanMode": "planning", "Task": "juggling", "Agent": "juggling",
     }
     act = fx = ""
-    if evt in ("PreToolUse", "PostToolUse"):
+    if evt in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         running, total = 1, 1
         tool = str(data.get("tool_name", ""))
         # MCP server tools (mcp__<server>__<tool>) get the plug-in clip
         act = TOOL_ACT.get(tool) or ("tooling" if tool.startswith("mcp__")
                                      else "")
         msg = act or "working"
-        if evt == "PostToolUse":
+        if evt == "PostToolUseFailure":
+            fx = "error"  # a tool failed -> brief wince (running stays 1)
+        elif evt == "PostToolUse":
             tr = data.get("tool_response")
             if isinstance(tr, dict) and (tr.get("is_error") or tr.get("error")):
-                fx = "error"  # a tool failed -> brief wince (running stays 1)
+                fx = "error"
     elif evt == "UserPromptSubmit":
         running, total, act, msg = 1, 1, "thinking", "thinking"
     elif evt == "SessionStart":
