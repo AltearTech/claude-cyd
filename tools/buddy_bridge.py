@@ -1298,11 +1298,16 @@ def main(argv=None):
                     help="bind address; 0.0.0.0 lets other machines drive the "
                          "buddy through this bridge")
     ap.add_argument("--idle-exit", type=float, default=IDLE_EXIT_S)
+    ap.add_argument("--serve", action="store_true",
+                    help="never exit when Claude goes quiet (a server's systemd "
+                         "service: remote boards stay connected)")
     ap.add_argument("--transport", default=None,
                     help="override buddy.json: auto | usb | wifi | remote")
     ap.add_argument("--no-link", action="store_true",
                     help="HTTP surface only, no device link (tests)")
     args = ap.parse_args(argv)
+    if args.serve:
+        args.idle_exit = float("inf")
 
     cfg = load_cfg()
     if args.transport:

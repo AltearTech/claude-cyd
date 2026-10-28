@@ -2,6 +2,9 @@
 
   python tools/install_pc.py [--build DIR] [--pio PATH] [--no-open]
   python tools/install_pc.py --publish [--build DIR]   (before a release commit)
+  python3 tools/install_pc.py --server [--host cyd.example.com] [--token T]
+      (the dedicated Ubuntu server: no tray; the bridge as a systemd user
+      service, boards dial in over the internet through a Cloudflare Tunnel)
 
 Copies the hook, bridge, tray app and board installer into ~/.claude (where
 the registered hooks run them), the firmware images for the board wizard into
@@ -75,9 +78,10 @@ def stamp():
     return {"commit": out[0], "time": int(out[1])} if len(out) == 2 else {}
 
 
-def ensure_cfg():
-    """buddy.json: keep what is there; a new PC gets a token and this Python;
-    "repo" follows this checkout's origin."""
+def ensure_cfg(token=None):
+    """buddy.json: keep what is there; a new PC gets a token and this Python
+    (or `token`: the boards' own, so they accept this PC); "repo" follows this
+    checkout's origin."""
     path = os.path.join(CLAUDE, "buddy.json")
     try:
         with open(path, encoding="utf-8") as f:
@@ -90,6 +94,10 @@ def ensure_cfg():
         cfg["repo"] = url
         changed = True
         print("atualizações de:", url)
+    if token and cfg.get("token") != token:
+        cfg["token"] = token
+        changed = True
+        print("token das placas gravado")
     if not cfg.get("token"):
         cfg["token"] = secrets.token_hex(8)
         changed = True
@@ -207,6 +215,68 @@ def linux_check():
         pass
 
 
+UNIT = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+    os.path.expanduser("~"), ".config"), "systemd", "user", "claude-cyd-bridge.service")
+
+
+def bridge_unit(py, bridge):
+    """The systemd user service that keeps the bridge up on a server: --serve
+    never exits when Claude goes quiet, so remote boards stay connected."""
+    return ("[Unit]\nDescription=Claude CYD bridge (hooks -> boards: USB, WiFi, internet)\n"
+            "After=network-online.target\nWants=network-online.target\n\n"
+            "[Service]\nExecStart=\"%s\" \"%s\" --serve\nRestart=always\nRestartSec=5\n\n"
+            "[Install]\nWantedBy=default.target\n" % (py, bridge))
+
+
+def tunnel_config(host, home):
+    """cloudflared's config.yml: only /device (the boards' WebSocket) reaches
+    the bridge; everything else on the host answers 404."""
+    return ("tunnel: claude-cyd\n"
+            "credentials-file: %s/.cloudflared/<ID-DO-TUNEL>.json\n"
+            "ingress:\n"
+            "  - hostname: %s\n"
+            "    path: ^/device$\n"
+            "    service: http://127.0.0.1:8790\n"
+            "  - service: http_status:404\n" % (home, host))
+
+
+def server_install(host):
+    """The bridge as a systemd user service (enabled and started now), and
+    what is left to do by hand: linger, the named tunnel, the boards' URL."""
+    bridge = os.path.join(CLAUDE, "buddy_bridge.py")
+    subprocess.run([sys.executable, bridge, "stop"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.makedirs(os.path.dirname(UNIT), exist_ok=True)
+    with open(UNIT, "w", encoding="utf-8") as f:
+        f.write(bridge_unit(sys.executable, bridge))
+    print("serviço:", UNIT)
+    if shutil.which("systemctl"):
+        for args in (["daemon-reload"], ["enable", "claude-cyd-bridge"],
+                     ["restart", "claude-cyd-bridge"]):
+            r = subprocess.run(["systemctl", "--user"] + args, capture_output=True,
+                               text=True)
+            if r.returncode:
+                print("systemctl --user %s: %s" % (" ".join(args), r.stderr.strip()))
+    host = host or "cyd.<seu-dominio>"
+    home = os.path.expanduser("~")
+    print("""
+Falta, uma vez neste servidor:
+  1. O serviço rodar sem ninguém logado:
+       sudo loginctl enable-linger $USER
+  2. O túnel com nome no seu domínio (Cloudflare):
+       cloudflared tunnel login
+       cloudflared tunnel create claude-cyd
+       cloudflared tunnel route dns claude-cyd %(host)s
+     e ~/.cloudflared/config.yml (troque <ID-DO-TUNEL> pelo id que o create mostrou):
+%(cfg)s
+       cloudflared service install        (ou: cloudflared tunnel run claude-cyd)
+  3. Cada placa, ligada a um PC por USB ou WiFi com o mesmo token:
+       python3 ~/.claude/buddy_bridge.py remote wss://%(host)s/device
+  4. O Claude Code logado aqui (os limites do plano): claude auth login
+""" % {"host": host, "cfg": "".join("       " + ln + "\n"
+                                    for ln in tunnel_config(host, home).splitlines())})
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Instala o Claude CYD neste PC")
     env_build = os.environ.get("PLATFORMIO_BUILD_DIR")
@@ -220,18 +290,29 @@ def main(argv=None):
     ap.add_argument("--publish", action="store_true",
                     help="só copiar o build para firmware/ (antes do commit de uma versão)")
     ap.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)  # the tray's auto-update
+    ap.add_argument("--server", action="store_true",
+                    help="servidor remoto (Ubuntu): sem bandeja; a ponte como serviço "
+                         "do systemd para as placas que ligam pela internet")
+    ap.add_argument("--host", help="com --server: o endereço público (ex.: cyd.exemplo.com.br)")
+    ap.add_argument("--token", help="o token das placas (o do buddy.json do PC que as "
+                                    "gravou), para elas aceitarem este servidor")
     a = ap.parse_args(argv)
     pio = a.pio if a.pio and os.path.isfile(a.pio) else None
     if a.publish:
         return 0 if copy_firmware(a.build or build, RELEASE, pio) else 1
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         sys.exit("este instalador é para Windows ou Linux (o app da bandeja usa a API deles)")
-    try:
-        import serial  # noqa: F401
-    except ImportError:
-        sys.exit("este Python não tem pyserial: pip install pyserial (ou use o venv do PlatformIO)")
+    if a.server and not sys.platform.startswith("linux"):
+        sys.exit("--server é para o servidor Ubuntu (systemd)")
+    if a.token and not re.fullmatch(r"[0-9A-Za-z]{8,64}", a.token):
+        sys.exit("--token: 8 a 64 letras ou dígitos")
+    if not a.server:  # a server has no board on a cable
+        try:
+            import serial  # noqa: F401
+        except ImportError:
+            sys.exit("este Python não tem pyserial: pip install pyserial (ou use o venv do PlatformIO)")
     os.makedirs(CLAUDE, exist_ok=True)
-    cfg = ensure_cfg()
+    cfg = ensure_cfg(a.token)
     for name in ("buddy_hook.py", "buddy_bridge.py", "buddy_tray.py", "buddy_setup.py"):
         shutil.copy2(os.path.join(TOOLS, name), os.path.join(CLAUDE, name))
         print("copiado:", name)
@@ -240,6 +321,11 @@ def main(argv=None):
 
     sys.path.insert(0, CLAUDE)
     import buddy_tray  # noqa: E402  (the copy just installed)
+    if a.server:  # no tray to register the hooks on its start: do it here
+        added = buddy_tray.ensure_hooks()
+        print("hooks no settings.json:", ", ".join(added) if added else "já estavam")
+        server_install(a.host)
+        return 0
     if sys.platform == "win32":
         icon = os.path.join(CLAUDE, "claude_cyd.ico")
         buddy_tray.write_icon(icon)

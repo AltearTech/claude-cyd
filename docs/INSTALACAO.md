@@ -207,3 +207,46 @@ Tudo acima vale também no Linux. As diferenças:
 - **Desinstalar**: além dos arquivos da seção 8 (com `claude_cyd.png` e a pasta
   `buddy_icons`), apague `~/.local/share/applications/claude-cyd*.desktop` e
   `~/.config/autostart/claude-cyd.desktop`.
+
+## 10. Servidor remoto (a CYD pela internet)
+
+Para acompanhar os projetos de um **computador dedicado (Ubuntu)** de qualquer lugar,
+com a CYD no WiFi de casa ou no hotspot do celular: a placa liga para fora, para
+`wss://<seu-host>/device`, e um **Cloudflare Tunnel** entrega essa conexão à ponte no
+servidor. Nenhuma porta é aberta no roteador; só esse caminho fica público (o resto do
+host responde 404) e a placa só recebe algo depois de mandar o token.
+
+1. **No servidor** (Ubuntu com o Claude Code instalado e logado: `claude auth login`):
+
+   ```bash
+   python3 tools/install_pc.py --server --host cyd.seudominio.com.br --token <token-das-placas>
+   ```
+
+   O token é o do `buddy.json` do PC que gravou as placas (sem ele, elas recusam o
+   servidor). O instalador copia os arquivos, registra os hooks, cria e liga o serviço
+   `claude-cyd-bridge` (systemd do usuário, reinicia sozinho, não sai quando o Claude
+   fica parado) e mostra o resto:
+
+   - `sudo loginctl enable-linger $USER`, para o serviço rodar sem ninguém logado;
+   - o túnel com nome (`cloudflared tunnel login / create / route dns`) e o
+     `~/.cloudflared/config.yml`, que leva só `/device` a `127.0.0.1:8790`;
+   - `cloudflared service install` (ou `cloudflared tunnel run claude-cyd`).
+
+2. **Cada placa** guarda o endereço uma vez, ligada a qualquer PC por USB ou WiFi:
+
+   ```bash
+   python3 ~/.claude/buddy_bridge.py remote wss://cyd.seudominio.com.br/device
+   ```
+
+   E as redes que ela vai usar: até 3 ficam guardadas (casa, o hotspot do celular...);
+   cada uma entra pela página do celular (Conexão → WiFi) ou pelo cabo, e a placa usa a
+   de sinal mais forte.
+
+3. **Conferir:** `python3 ~/.claude/buddy_bridge.py status` no servidor mostra
+   `link: Remoto` e `remoto: up`; nos Ajustes da placa aparece `remoto ok`.
+   `rerr` no status diz onde uma ligação falhou (`hora`, `tls <código>`, `upgrade`).
+
+Sem domínio ainda, dá para testar com um túnel temporário (sem conta):
+`cloudflared tunnel --url http://127.0.0.1:8790` mostra um `https://<nome>.trycloudflare.com`;
+use `wss://<nome>.trycloudflare.com/device` no passo 2. `remote --off` desliga.
+

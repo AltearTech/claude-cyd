@@ -106,12 +106,15 @@ CYD (WiFi de casa ou hotspot 4G)
 
 ### Fase 3: instalação no servidor
 
-- [ ] `install_pc.py --server`: copia os arquivos, registra os hooks
-      (`ensure_hooks`, sem precisar da bandeja), cria o serviço systemd
-      `claude-cyd-bridge` (reinicia sozinho) e mostra o `config.yml` do
-      cloudflared (`[HOST]` -> `http://127.0.0.1:8790`).
-- [ ] `docs/INSTALACAO.md`: seção "Servidor remoto" (túnel, serviço, como
-      apontar a placa para `[HOST]`).
+- [x] `install_pc.py --server [--host H] [--token T]`: copia os arquivos,
+      registra os hooks (`ensure_hooks`, sem precisar da bandeja), grava o
+      token das placas, cria e liga o serviço systemd do usuário
+      `claude-cyd-bridge` (`buddy_bridge.py --serve`: não sai quando o Claude
+      fica parado; `Restart=always`) e mostra o `config.yml` do cloudflared
+      (só `^/device$` -> `http://127.0.0.1:8790`, o resto 404), o linger e o
+      comando `remote` das placas. Sem pyserial no servidor.
+- [x] `docs/INSTALACAO.md` §10 "Servidor remoto".
+- [ ] Rodar no computador dedicado de verdade (ainda não existe).
 
 ### Fase 4: atualização pela internet
 

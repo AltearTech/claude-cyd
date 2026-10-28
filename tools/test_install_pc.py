@@ -48,6 +48,30 @@ class TestInstallPc(unittest.TestCase):
             with mock.patch.object(ip, "git", return_value=url):
                 self.assertEqual(ip.repo_url(), want)
 
+    def test_server_unit_keeps_the_bridge_up_for_remote_boards(self):
+        u = ip.bridge_unit("/usr/bin/python3", "/home/u/.claude/buddy_bridge.py")
+        self.assertIn('ExecStart="/usr/bin/python3" "/home/u/.claude/buddy_bridge.py" --serve\n', u)
+        self.assertIn("Restart=always", u)
+        self.assertIn("WantedBy=default.target", u)
+
+    def test_tunnel_publishes_only_the_boards_path(self):
+        c = ip.tunnel_config("cyd.example.com", "/home/u")
+        self.assertIn("  - hostname: cyd.example.com\n    path: ^/device$\n"
+                      "    service: http://127.0.0.1:8790\n", c)
+        self.assertTrue(c.rstrip().endswith("service: http_status:404"))  # the rest: 404
+        self.assertIn("credentials-file: /home/u/.cloudflared/", c)
+
+    def test_server_takes_the_boards_token(self):
+        cfg = os.path.join(self.dir, "buddy.json")
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"token": "old", "python": "/x"}, f)
+        with mock.patch.object(ip, "CLAUDE", self.dir), \
+                mock.patch.object(ip, "repo_url", return_value=None):
+            self.assertEqual(ip.ensure_cfg("abcd1234")["token"], "abcd1234")
+            self.assertEqual(ip.ensure_cfg()["token"], "abcd1234")  # kept after
+        with open(cfg, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"token": "abcd1234", "python": "/x"})
+
 
 if __name__ == "__main__":
     unittest.main()
