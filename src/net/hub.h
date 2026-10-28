@@ -34,6 +34,9 @@ struct AppState {
   String links;            // which ones, e.g. "USB", "WiFi", "USB+WiFi"; "" = none
   String wifi = "off";     // WiFi transport: "off" / "connecting" / "up"
   String ip;               // WiFi address while "up"
+  String ssid;             // the network it is on while "up"
+  String remote = "off";   // internet link: "off" / "connecting" / "linked"
+                           // (dialed, the server not talking yet) / "up"
   uint32_t netSeq = 0;     // bumps when links / WiFi change (screens repaint)
   uint32_t loopMax = 0;    // slowest loop pass (ms) since the last info message
   uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing
@@ -117,7 +120,7 @@ struct AppState {
 };
 
 // Where an envelope came from. Index into the hub's transport list order.
-enum Src : uint8_t { SRC_USB = 0, SRC_BLE = 1, SRC_WIFI = 2, SRC_COUNT = 3 };
+enum Src : uint8_t { SRC_USB = 0, SRC_BLE = 1, SRC_WIFI = 2, SRC_REMOTE = 3, SRC_COUNT = 4 };
 
 // One way for a host to reach the device. Every transport carries the same
 // messages -- host->device envelopes {"k":kind,"tok":token,"d":{...}} and
@@ -157,6 +160,8 @@ public:
   // WiFi control lives behind the hub so any transport's envelope can reach it
   void setWifiHooks(void (*set)(const char *ssid, const char *pass),
                     void (*off)());
+  // the internet link's address ("remote" envelope: {"url"} or {"off"})
+  void setRemoteHook(void (*set)(const char *url));
 };
 
 extern Hub hub;

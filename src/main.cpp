@@ -10,6 +10,7 @@
 #include "net/hub.h"
 #include "net/usb_link.h"
 #include "net/wifi_link.h"
+#include "net/remote_link.h"
 #include "app/ctx.h"
 #include "app/activity.h"
 #include "app/led_language.h"
@@ -44,6 +45,7 @@ static hal::Led led;
 // default). WiFi stays powered down until it's given credentials.
 static net::UsbTransport usbLink;
 static net::WifiTransport wifiLink(storage);
+static net::RemoteTransport remoteLink(storage);
 
 // transient animation window (triple-tap easter egg)
 static uint32_t dizzyUntil = 0;
@@ -493,6 +495,8 @@ void setup() {
 
   net::hub.add(&usbLink);
   net::hub.add(&wifiLink);
+  net::hub.add(&remoteLink);
+  net::hub.setRemoteHook([](const char *url) { remoteLink.configure(url); });
   net::hub.setWifiHooks(
       [](const char *ssid, const char *pass) { wifiLink.configure(ssid, pass); },
       [] { wifiLink.off(); });

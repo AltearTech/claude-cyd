@@ -18,6 +18,7 @@ CLI (talks to the running bridge, starting one if needed):
   python buddy_bridge.py status
   python buddy_bridge.py wifi "<ssid>" "<password>"   # over USB only
   python buddy_bridge.py wifi --off
+  python buddy_bridge.py remote wss://cyd.example.com/device   # or --off
   python buddy_bridge.py stop                         # e.g. before flashing
 """
 import base64
@@ -1063,6 +1064,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(502, {"ok": False, "error": "write failed"})
         elif self.path == "/wifi":
             self._wifi(tok, body)
+        elif self.path == "/remote":
+            self._remote(tok, body)
         elif self.path in BOARD_SETTINGS:
             # the tray app's board settings, kept in the device's NVS:
             # /orient {"rot": 1 deitada | 0 em pé} (it restarts into it),
@@ -1117,6 +1120,31 @@ class Handler(BaseHTTPRequestHandler):
             info = dict(link.info)
         self._send(200, {"ok": True, "wifi": info.get("wifi", "?"),
                          "ip": info.get("ip", "")})
+
+
+    def _remote(self, tok, body):
+        """{"url": "wss://host/device"} -> the device dials that server over the
+        internet from now on; {"off": true} -> it stops. Answers with the
+        device's remote state ("rem" in its info) once it has taken it."""
+        link = self.link
+        off = bool(body.get("off"))
+        url = str(body.get("url", "")).strip()
+        if not link.connected:
+            self._send(502, {"ok": False, "error": "device not connected"})
+            return
+        if not off and not (url and len(url) < 128 and " " not in url
+                            and re.match(r"^(wss?://)?[A-Za-z0-9.-]+(:\d+)?(/\S*)?$", url)):
+            self._send(400, {"ok": False, "error": "url: wss://host[:port][/path]"})
+            return
+        seq = link.info_seq
+        d = {"off": True} if off else {"url": url}
+        if not self._deliver(make_envelope("remote", tok, d)):
+            self._send(502, {"ok": False, "error": "write failed"})
+            return
+        with link.info_cv:
+            link.info_cv.wait_for(lambda: link.info_seq != seq, timeout=10)
+            info = dict(link.info)
+        self._send(200, {"ok": True, "remote": info.get("rem", "?")})
 
 
 # ---- CLI (client of the running bridge) ---------------------------------------
@@ -1184,7 +1212,25 @@ def cli(argv):
     w.add_argument("ssid", nargs="?")
     w.add_argument("password", nargs="?", default="")
     w.add_argument("--off", action="store_true")
+    r = sub.add_parser("remote", help="where the buddy dials the server over the "
+                                      "internet (wss://host/device), or --off")
+    r.add_argument("url", nargs="?")
+    r.add_argument("--off", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "remote":
+        if not a.off and not a.url:
+            ap.error("remote needs a URL (or --off)")
+        st = _connected_bridge(port)
+        if not st or not st.get("connected"):
+            print("the buddy isn't reachable (USB / WiFi) to take the address")
+            return 1
+        code, res = _client(port, "POST", "/remote",
+                            {"off": True} if a.off else {"url": a.url})
+        if code != 200:
+            print("failed: %s" % res.get("error", code))
+            return 1
+        print("remote: %s" % res.get("remote"))
+        return 0
     if a.cmd == "stop":
         try:
             _client(port, "POST", "/quit", {}, timeout=5)
@@ -1209,8 +1255,8 @@ def cli(argv):
                   "(USB / WiFi)")
             return 1
         dev = st.get("device") or {}
-        print("link: %s   wifi: %s %s" % (st.get("link"), dev.get("wifi", "?"),
-                                          dev.get("ip", "")))
+        print("link: %s   wifi: %s %s   remoto: %s" % (
+            st.get("link"), dev.get("wifi", "?"), dev.get("ip", ""), dev.get("rem", "-")))
         if "heap" in dev:  # the screen draws from what's left after the radios
             print("ram: %d KB livres, maior bloco %d KB"
                   % (dev["heap"] // 1024, dev.get("maxa", 0) // 1024))
@@ -1244,7 +1290,7 @@ def cli(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("status", "wifi", "stop"):
+    if argv and argv[0] in ("status", "wifi", "stop", "remote"):
         return cli(argv)
     ap = argparse.ArgumentParser(description="CYD buddy bridge (USB/WiFi)")
     ap.add_argument("--port", type=int, default=None)

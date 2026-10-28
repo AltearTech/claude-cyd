@@ -53,6 +53,12 @@ subagente) e `pj` (lista de projetos, até 12):
   curto (com o passo `1/2` quando há várias), `o` até 4 rótulos, `m` múltipla escolha,
   `p` nome do projeto.
 
+### `remote`
+
+`{"url": "wss://<host>/device"}` guarda em NVS (`rurl`) para onde a placa liga pela
+internet e começa a ligar; `{"off": true}` esquece. Aceito de qualquer link (o
+endereço não é segredo; o token protege). `ws://` só para teste na rede local.
+
 ## Placa → PC
 
 | `t` | Campos |

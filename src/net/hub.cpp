@@ -32,6 +32,7 @@ static QueueHandle_t g_q = nullptr;
 
 static Transport *g_tr[SRC_COUNT] = {};
 static void (*g_wifiSet)(const char *, const char *) = nullptr;
+static void (*g_remoteSet)(const char *) = nullptr;
 static void (*g_wifiOff)() = nullptr;
 
 bool submit(const char *data, size_t len, Src src) {
@@ -213,6 +214,8 @@ void Hub::add(Transport *t) {
     g_tr[t->src()] = t;
 }
 
+void Hub::setRemoteHook(void (*set)(const char *)) { g_remoteSet = set; }
+
 void Hub::setWifiHooks(void (*set)(const char *, const char *), void (*off)()) {
   g_wifiSet = set;
   g_wifiOff = off;
@@ -251,10 +254,11 @@ void Hub::sendInfo(Transport *to) {
   snprintf(j, sizeof(j),
            "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
            "\"rot\":%u,\"batt\":%u,\"ota\":%u,\"links\":\"%s\",\"wifi\":\"%s\","
-           "\"ip\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
+           "\"ip\":\"%s\",\"rem\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
            FW_VERSION, mac, (unsigned)g_state.rot, (unsigned)g_state.batt,
            (unsigned)ota::available(), g_state.links.c_str(),
-           g_state.wifi.c_str(), g_state.ip.c_str(), (unsigned)ESP.getFreeHeap(),
+           g_state.wifi.c_str(), g_state.ip.c_str(), g_state.remote.c_str(),
+           (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
   g_state.loopMax = 0;
   if (to)
@@ -302,6 +306,12 @@ void Hub::loop() {
       applyWifi(env["d"], m.src);
       // always answer (a state change also broadcasts on its own): the
       // bridge waits for this even when nothing changed, e.g. already off
+      sendInfo(nullptr);
+    } else if (!strcmp(kind, "remote")) {
+      // {"url": "wss://host/device"} or {"off": true}, from any link: where
+      // the board dials the server over the internet (net/remote_link.h)
+      if (g_remoteSet)
+        g_remoteSet((env["d"]["off"] | false) ? "" : (const char *)(env["d"]["url"] | ""));
       sendInfo(nullptr);
     } else if (!strcmp(kind, "orient")) {
       // {"rot": 0 | 1} from any link: main.cpp saves it, answers and restarts

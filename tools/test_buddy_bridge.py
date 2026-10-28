@@ -339,7 +339,7 @@ class FakeDevice:
     def __init__(self, decide=None):
         self.decide = decide  # "allow"/"deny": answer asks with it
         self.got = []         # (kind, body) of every authenticated envelope
-        self.wifi, self.ip = "off", ""
+        self.wifi, self.ip, self.rem = "off", "", "off"
         self.clients = []
         self.srv = socket.socket()
         self.srv.bind(("127.0.0.1", 0))
@@ -371,7 +371,7 @@ class FakeDevice:
         c.sendall(b"[debug] noise\r\n@buddy " + json.dumps(obj).encode() + b"\r\n")
 
     def _info(self, c):
-        self._out(c, {"t": "info", "wifi": self.wifi, "ip": self.ip})
+        self._out(c, {"t": "info", "wifi": self.wifi, "ip": self.ip, "rem": self.rem})
 
     def _serve(self, c):
         buf = b""
@@ -393,6 +393,9 @@ class FakeDevice:
                     elif k == "ask" and self.decide:
                         self._out(c, {"t": "decision", "askId": 1,
                                       "decision": self.decide})
+                    elif k == "remote":
+                        self.rem = "off" if d.get("off") else "connecting"
+                        self._info(c)
                     elif k == "wifi":
                         if d.get("off"):
                             self.wifi, self.ip = "off", ""
@@ -521,6 +524,17 @@ class TestStreamTransports(unittest.TestCase):
         status = self._req("GET", "/")[1]
         self.assertEqual((status["link"], status["device"]["ip"]),
                          ("USB", "10.0.0.9"))
+
+    def test_remote_address_goes_to_the_board(self):
+        self._wifi()  # any link: the address is no secret, the token guards it
+        url = "wss://cyd.example.com/device"
+        self.assertEqual(self._req("POST", "/remote", {"url": url}),
+                         (200, {"ok": True, "remote": "connecting"}))
+        self.assertEqual(self.dev.got[-1], ("remote", {"url": url}))
+        self.assertEqual(self._req("POST", "/remote", {"off": True}),
+                         (200, {"ok": True, "remote": "off"}))
+        for bad in ("", "wss://a b/device", "ftp://x/y", "x" * 130):
+            self.assertEqual(self._req("POST", "/remote", {"url": bad})[0], 400, bad)
 
     def test_bad_credentials_rejected_before_sending(self):
         self._usb()

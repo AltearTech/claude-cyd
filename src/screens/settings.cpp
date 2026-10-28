@@ -111,9 +111,12 @@ void renderSettings() {
   // address is what a bridge on another PC needs), else the pairing secret
   // for ~/.claude/buddy.json ("token " + 16 hex digits = 220 px in VT25).
   const net::AppState &s = net::hub.state();
-  char info[40];
+  char info[48];
+  const char *rem = s.remote == "up" ? " · remoto ok"
+                    : s.remote == "off" ? "" : " · remoto...";
   if (s.wifi == "up")
-    snprintf(info, sizeof(info), "WiFi %s", s.ip.c_str());
+    snprintf(info, sizeof(info), "%s %s%s", s.ssid.length() ? s.ssid.c_str() : "WiFi",
+             s.ip.c_str(), rem);
   else if (s.wifi == "connecting")
     snprintf(info, sizeof(info), "WiFi conectando...");
   else

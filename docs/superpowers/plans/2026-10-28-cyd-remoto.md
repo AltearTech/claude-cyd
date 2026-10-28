@@ -72,16 +72,28 @@ CYD (WiFi de casa ou hotspot 4G)
 
 ### Fase 2: placa liga para fora (firmware)
 
-- [ ] Várias redes WiFi guardadas (até 3, ex.: casa + celular): a placa entra
-      na conhecida de sinal mais forte; o portal do celular acrescenta uma rede
-      sem apagar as outras; Ajustes mostra em qual está.
-- [ ] `RemoteTransport` (`src/net/remote_link.*`): `wss://[HOST]/device` com
-      `WiFiClientSecure` e um cliente WebSocket mínimo (handshake, frames de
-      texto, ping); reconexão com espera crescente.
-- [ ] Endereço remoto em NVS (`rurl`), definido pelo PC (envelope `remote`) ou
-      pelo portal do celular.
-- [ ] Conexão / Ajustes: "remoto: conectado / procurando / sem internet".
-- [ ] Medir flash e RAM livre com TLS ligado (o handshake pede ~40 KB de heap).
+- [x] Várias redes WiFi guardadas (até 3, ex.: casa + celular): a placa varre
+      e entra na conhecida de sinal mais forte, e varre de novo se a junção
+      não pegar em 20 s; uma rede nova (pelo USB ou pela página do celular)
+      entra na frente sem apagar as outras. A rede antiga continua no slot 0
+      (`wssid` / `wpass`), então nenhuma placa perde o WiFi na atualização.
+- [x] `RemoteTransport` (`src/net/remote_link.*`): `wss://[HOST]/device` com
+      `WiFiClientSecure` e as raízes de `src/net/remote_ca.h` (geradas por
+      `tools/gen_remote_ca.py` do repositório do Ubuntu: GTS, ISRG, SSL.com,
+      USERTrust); WebSocket mínimo (upgrade, quadros mascarados, ping/pong);
+      o aperto de mão do TLS roda numa tarefa própria, a tela não trava;
+      reconexão com espera de 2 s a 60 s. `ws://` só para teste na rede local.
+- [x] Endereço remoto em NVS (`rurl`), definido pelo envelope `remote`
+      (`POST /remote`, `buddy_bridge.py remote <url>` / `--off`). O portal do
+      celular fica para depois.
+- [x] Ajustes: "<rede> <ip> · remoto ok / remoto..."; `rem` no info
+      (`off` / `connecting` / `linked` / `up`).
+- [x] Medido: flash **97,6%** (o TLS custou ~142 KB; sobram 33 KB no slot) e
+      155 KB de RAM livre com o remoto desligado. Se a Fase 4 não couber,
+      mudar a tabela de partições (LittleFS de 0x150000 para 0x120000, os dois
+      slots de app para 0x168000; a primeira atualização volta a pedir o cabo).
+- [ ] Teste de ponta a ponta com a placa de verdade: precisa do `cloudflared`
+      (túnel temporário `trycloudflare.com` ou o definitivo da Fase 3).
 
 ### Fase 3: instalação no servidor
 
