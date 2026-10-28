@@ -22,4 +22,5 @@
 #define C_TRACK 0x2124 // #262626 a gauge's empty track
 #define C_BTN 0x632C   // #666666 secondary button rim (3.7:1 on black)
 #define C_NO 0xFB4D    // #FF6B6B deny / power off (outline + text)
-#define C_AMBER 0xFD20 // #FFA500 a limit getting close
+#define C_AMBER 0xFDA8 // #FFB547 needs you / a limit getting close
+#define C_OK 0x7ED1    // #7BD88F linked / done

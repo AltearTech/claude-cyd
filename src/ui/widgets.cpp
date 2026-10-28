@@ -34,4 +34,41 @@ void drawMascot(TFT_eSPI &c, int x, int y, int scale, uint16_t col) {
         c.fillRect(x + i * scale, y + r * scale, scale, scale, col);
 }
 
+void segBar(TFT_eSPI &c, int x, int y, int w, int h, int total, int on,
+            uint16_t col, int prevOn, int gap) {
+  if (total <= 0)
+    return;
+  on = constrain(on, 0, total);
+  int from = 0, to = total;
+  if (prevOn >= 0) { // only the segments between the old count and the new
+    prevOn = constrain(prevOn, 0, total);
+    from = min(prevOn, on);
+    to = max(prevOn, on);
+  }
+  for (int i = from; i < to; i++) {
+    // spread the leftover pixels so the bar ends exactly at x + w
+    int sx = x + i * (w + gap) / total;
+    int ex = x + (i + 1) * (w + gap) / total - gap;
+    c.fillRect(sx, y, ex - sx, h, i < on ? col : C_TRACK);
+  }
+}
+
+int drawChip(TFT_eSPI &c, int x, int y, const char *label, uint16_t col,
+             bool filled) {
+  int w = textW(label, &Silk16) + 12;
+  c.fillRect(x, y, w, CHIP_H, filled ? col : C_BG);
+  if (!filled)
+    c.drawRect(x, y, w, CHIP_H, col);
+  gtextC(c, label, x + w / 2, capMid(&Silk16, y + CHIP_H / 2), &Silk16,
+         filled ? C_BG : col, filled ? col : C_BG, C_BASELINE);
+  return w;
+}
+
+void drawSignal(TFT_eSPI &c, int x, int y, bool up) {
+  for (int i = 0; i < 4; i++) { // bars 2 px wide, 1 px apart, 2..8 px tall
+    int h = 2 + 2 * i;
+    c.fillRect(x + i * 3, y + 8 - h, 2, h, up ? C_OK : (i == 0 ? C_NO : C_TRACK));
+  }
+}
+
 } // namespace ui

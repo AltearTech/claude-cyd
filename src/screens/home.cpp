@@ -134,12 +134,11 @@ void renderBatteryIfChanged() {
   renderBattery();
 }
 
-// a filled orange square while a bridge is attached, a red outline when not
+// signal bars: green while a bridge is attached, one red bar when not
 static void drawLink(TFT_eSPI &t, bool up) {
   int x = t.width() - 24;
-  t.fillRect(x, 11, 9, 9, up ? C_CORAL : C_BG);
-  if (!up)
-    t.drawRect(x, 11, 9, 9, C_NO);
+  t.fillRect(x, 11, 12, 10, C_BG);
+  drawSignal(t, x, 12, up);
 }
 
 static void drawTopBar() {

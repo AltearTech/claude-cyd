@@ -24,4 +24,20 @@ void drawPanel(TFT_eSPI &c, int x, int y, int w, int h, int r, uint16_t fill,
 // Clawd as pixel art, 12 x 7 cells of `scale` px (same virtual-only rule).
 void drawMascot(TFT_eSPI &c, int x, int y, int scale, uint16_t col);
 
+// A row of `total` segments, `gap` px apart, the first `on` lit in `col` and
+// the rest C_TRACK (LED-style gauge). prevOn >= 0 repaints only the segments
+// that changed since that count, so a live gauge never flickers.
+void segBar(TFT_eSPI &c, int x, int y, int w, int h, int total, int on,
+            uint16_t col, int prevOn = -1, int gap = 2);
+
+// A state chip: a Silkscreen label in a `col` box, black on `col` (filled)
+// or `col` on black (outlined). x/y = its top-left; returns its width.
+constexpr int CHIP_H = 18;
+int drawChip(TFT_eSPI &c, int x, int y, const char *label, uint16_t col,
+             bool filled);
+
+// The link mark: four signal bars (11 x 8 px) in C_OK while a PC is
+// attached, one red bar when not.
+void drawSignal(TFT_eSPI &c, int x, int y, bool up);
+
 } // namespace ui

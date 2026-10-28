@@ -78,15 +78,17 @@ O mockup atual tem quatro problemas para resolver no canvas, sem custo de firmwa
 
 Arquivos: `src/ui/theme.h`, `src/ui/widgets.h/.cpp`, `src/screens/layout.h/.cpp`.
 
-- [ ] Cores: `C_OK` (verde, conectado) e `C_AMBER` ajustado para `#FFB547`,
+- [x] Cores: `C_OK` (verde, conectado) e `C_AMBER` ajustado para `#FFB547`,
       conferindo contraste de 4,5:1 sobre preto.
-- [ ] `segBar(c, x, y, w, h, total, on, col)`: barra de segmentos; versão que
+- [x] `segBar(c, x, y, w, h, total, on, col)`: barra de segmentos; versão que
       redesenha só os segmentos que mudaram.
-- [ ] `drawChip(...)`: selo de estado cheio (TRABALHANDO, SUA VEZ) e vazado
+- [x] `drawChip(...)`: selo de estado cheio (TRABALHANDO, SUA VEZ) e vazado
       (PRONTO).
-- [ ] Ícones do topo: barras de sinal do WiFi e pilha de bateria (a pilha
-      reaproveita `renderBattery`/`renderBatteryIfChanged`).
-- [ ] `drawHeader` com "‹ voltar" opcional e o chip à direita.
+- [x] Ícones do topo: barras de sinal (`drawSignal`) no lugar do quadrado de
+      link do `home.cpp`; a pilha continua em `renderBattery`.
+- [ ] ~~`drawHeader` com "‹ voltar" e chip~~: no Fase 0 o chip foi para o corpo
+      das telas e o "‹ projeto" já existe no topo do `home.cpp`; mexer só se
+      uma tela da Fase 2 precisar.
 - [ ] Compilar, conferir o tamanho e testar numa tela simples (Ajustes) antes
       de seguir.
 
