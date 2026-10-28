@@ -129,24 +129,27 @@ A full event costs ~0.1 s including Python start-up.
 
 ## 5. UI & states
 
-- **Top bar:** state dot + label (`ASLEEP` / `READY` / `WORKING` / `DIZZY`), a
-  battery-estimate glyph (5% buckets; amber <20%, red <10%), intensity pips and
-  a link indicator.
+**Visual language (1.4.0, `docs/superpowers/plans/2026-10-28-novo-visual-telas.md`):**
+true black page and cards (the TN panel turns dark greys lilac from below),
+Silkscreen for labels and VT323 for text and figures, and colour only with a
+meaning — Claude orange = live / the main action, amber `#FFB547` = needs you /
+a limit getting close, green `#7BD88F` = linked, red = deny / power off. Gauges
+are LED-style segment rows (`ui::segBar`, repainting only the segments that
+change); tap targets stay ≥ 40 px.
+
+- **Top bar:** the way back (project name), a battery-estimate glyph (5%
+  buckets; amber <20%, red <10%) and the link mark: four green signal bars
+  while a PC is attached, one red bar when not.
 - **Character region:** the Clawd GIF for the current state. While `busy`, a
   whimsical activity verb rotates in sync with the animation (a multi-clip state
   replays a clip smoothly and switches to the next every few seconds; the switch
   is the rotation signal). Only the headline repaints on rotation, so the stats
   grid never flickers.
-- **Stats card:** a 3×2 grid — today / all-time tokens (`k`/`M`), tool calls,
-  sessions, turns, session duration. The bottom card has two fixed pages side
-  by side (0 stats left, 1 trends right): swipe left and the **trends card**
-  (a bar per day, last 14 days, today live in coral; 7-day total + average)
-  slides in over ~250 ms; swipe right slides back; the wrong direction
-  rubber-bands. The transition snapshots both pages into 4bpp palette sprites
-  (`screens/card_slide`, ~17 KB each) — the page renderers are canvas- and
-  palette-parameterized (`ui::CardPal`) because 4bpp sprite draw colors are
-  palette indices, not RGB565. The card returns to stats when the screen next
-  sleeps.
+- **Cards:** "Hoje" (today's tokens, odometer-rolled, beside the last 7 days'
+  bars — today orange, the days before grey) and ações / turnos / tempo.
+  Swipe left for **Tendências** (`renderTrends`: a bar per day for the last 14
+  days with the weekday letter, 7-day total, average and today), again for the
+  plan usage gauges; the header or a right swipe goes back.
 - **Settings** (long-press): Power off, Stats panel (full detail; its Link row
   names the live transports), Quiet, Brightness (100 / 70 / 40 / auto — auto
   follows the light sensor, capping the backlight at a night level while the

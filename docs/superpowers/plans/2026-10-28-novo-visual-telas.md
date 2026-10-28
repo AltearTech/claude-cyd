@@ -147,8 +147,11 @@ A maior parte destas telas já estava perto do mockup; mudou só o que faltava.
 
 ### Lançamento (1.4.0)
 
-- [ ] `src/version.h` -> 1.4.0, com o comentário da versão.
-- [ ] Compilar, conferir o tamanho, `install_pc.py --publish`.
-- [ ] Atualizar a placa pelo WiFi e passar por todas as telas, deitada e em
-      pé, olhando também de lado (ângulo do TN).
-- [ ] Atualizar `docs/DESIGN.md` §5 (UI & states) com a nova linguagem.
+- [x] `src/version.h` -> 1.4.0, com o comentário da versão.
+- [x] Compilar, conferir o tamanho (85,2%), `install_pc.py --publish`. No
+      PlatformIO 6.2 `buildfs` e o build do firmware apagam um a imagem do
+      outro: compilar cada um, juntar as quatro numa pasta e publicar com
+      `--build <pasta>`.
+- [x] Atualizar a placa pelo WiFi (deitada).
+- [ ] Passar por todas as telas em pé, olhando também de lado (ângulo do TN).
+- [x] Atualizar `docs/DESIGN.md` §5 (UI & states) com a nova linguagem.
