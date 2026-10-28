@@ -1,9 +1,11 @@
-# Factory-only layout for 4MB flash (BLE build: espota + the 2nd app slot are
-# gone -- firmware updates are USB-only now). nvs and littlefs keep their exact
-# offsets so the token, touch + battery calibration, stats ring and GIF pack
-# all survive the migration flash. The old otadata region (0xE000) is a dead
-# gap. 0x10000 + 0x2A0000 = 0x2B0000; 0x2B0000 + 0x150000 = 4MB exactly.
+# Two app slots for updates over WiFi (net/ota.cpp) on 4MB flash. nvs and
+# littlefs keep their exact offsets so the token, touch + battery calibration,
+# stats ring and GIF pack all survive the move from the factory-only layout
+# (one cable update writes this table and a blank otadata: the board then
+# boots app0). 0x10000 + 2 x 0x150000 = 0x2B0000; + 0x150000 = 4MB exactly.
 # Name,     Type, SubType, Offset,   Size
 nvs,        data, nvs,     0x9000,   0x5000
-app0,       app,  factory, 0x10000,  0x2A0000
+otadata,    data, ota,     0xE000,   0x2000
+app0,       app,  ota_0,   0x10000,  0x150000
+app1,       app,  ota_1,   0x160000, 0x150000
 littlefs,   data, spiffs,  0x2B0000, 0x150000

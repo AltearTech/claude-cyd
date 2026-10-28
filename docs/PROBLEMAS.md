@@ -51,6 +51,15 @@ Rode `python tools\install_pc.py` de novo: ele copia as imagens de `firmware/`. 
 instala a partir de um build do PlatformIO (`--build`): uma recompilação completa apaga
 o `littlefs.bin`; o instalador roda o `buildfs` sozinho.
 
+## A atualização pelo WiFi não aparece ou falha
+
+- Só a partir da 1.3.0, e só com o WiFi da placa em `up` (veja o `status`). A primeira
+  atualização para a 1.3.0 é pelo cabo.
+- O PC precisa alcançar a placa na porta 8789: redes de visitantes com "isolamento de
+  clientes" bloqueiam isso. Use o cabo nesses casos.
+- Se cair no meio, a placa segue no firmware de antes (a parte incompleta não é usada):
+  tente de novo.
+
 ## O companion não se atualiza
 
 Veja `%USERPROFILE%\.claude\buddy_tray.log` (linhas `update:`). Os motivos comuns: o Git

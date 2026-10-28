@@ -50,6 +50,7 @@ void WifiTransport::stop() {
   dropClients();
   if (state_ == ONLINE) {
     server_.end();
+    otaServer_.end();
     MDNS.end();
   }
   WiFi.disconnect(true);
@@ -82,6 +83,8 @@ void WifiTransport::loop(uint32_t now) {
   if (linked && state_ != ONLINE) {
     server_.begin();
     server_.setNoDelay(true);
+    if (ota::available())
+      otaServer_.begin();
     if (MDNS.begin(WIFI_HOSTNAME))
       MDNS.addService("claude-buddy", "tcp", WIFI_LINK_PORT);
     Serial.printf("[wifi] online at %s (%s.local:%d)\n",
@@ -91,11 +94,16 @@ void WifiTransport::loop(uint32_t now) {
   } else if (!linked && state_ == ONLINE) {
     dropClients(); // auto-reconnect keeps trying; serve again once back
     server_.end();
+    otaServer_.end();
     MDNS.end();
     setState(JOINING);
   }
   if (state_ != ONLINE)
     return;
+
+  WiFiClient update = otaServer_.available(); // the PC sending a new image
+  if (update && ota::serve(update, hub.state().token, otaProgress_))
+    hub.state().restartReq = true;
 
   WiFiClient fresh = server_.available(); // (ESP32 core: accept())
   if (fresh) {

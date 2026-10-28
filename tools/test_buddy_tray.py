@@ -116,18 +116,36 @@ class TestTrayHelpers(unittest.TestCase):
         from unittest import mock
         import buddy_setup as bs
         self.assertEqual(bt.board_info((200, {"connected": False, "device": {"ver": "1"}})), {})
-        dev = {"mac": "20:9b:a9:93:c5:54", "ver": "1.1.0", "rot": 0, "wifi": "up",
-               "ip": "192.168.1.57", "heap": 167936}
+        dev = {"mac": "20:9b:a9:93:c5:54", "ver": "1.3.0", "rot": 0, "batt": 0, "ota": 1,
+               "wifi": "up", "ip": "192.168.1.57", "heap": 167936}
         self.assertEqual(bt.board_info((200, {"connected": True, "device": dev})), dev)
-        with mock.patch.object(bs, "bundled_version", return_value="1.2.0"):
-            txt = bt.board_details(dev, ("1.1.0", "1.2.0"))
-            old = bt.board_details({"wifi": "off"})
-        self.assertIn("MAC 20:9b:a9:93:c5:54 · versão 1.1.0 · tela em pé", txt)
-        self.assertIn("WiFi 192.168.1.57 · RAM livre 164 KB · firmware neste PC: 1.2.0", txt)
-        self.assertIn("Nova versão 1.2.0", txt)
-        self.assertIn("versão antiga, sem número", old)
-        self.assertIn("WiFi desligado", old)
-        self.assertIn("Ligue a CYD", bt.board_details({}))
+        with mock.patch.object(bs, "bundled_version", return_value="1.4.0"):
+            facts = dict(bt.board_facts(dev))
+            old = dict(bt.board_facts({"wifi": "off"}))
+            none = dict(bt.board_facts({}))
+        self.assertEqual(facts, {"Versão": "1.3.0", "Tela": "em pé", "Bateria": "no cabo",
+                                 "Atualiza": "pelo WiFi", "MAC": "20:9b:a9:93:c5:54",
+                                 "WiFi": "192.168.1.57", "RAM livre": "164 KB",
+                                 "Neste PC": "firmware 1.4.0"})
+        self.assertEqual((old["Versão"], old["WiFi"], old["Atualiza"]),
+                         ("antiga", "desligado", "pelo cabo"))
+        self.assertEqual((none["Versão"], none["MAC"], none["Atualiza"]), ("-", "-", "-"))
+
+    def test_account_and_wifi_target(self):
+        path = os.path.join(self.dir, ".claude.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"oauthAccount": {"displayName": "Ana", "emailAddress": "ana@x.com",
+                                        "organizationName": "Org", "organizationType":
+                                        "claude_max"}}, f)
+        a = bt.claude_account(path)
+        self.assertEqual(bt.account_text(a), ("Ana · ana@x.com",
+                                              "Org · plano Max · conta do Claude Code neste PC"))
+        self.assertEqual(bt.initials({"displayName": "ana maria souza"}), "AM")
+        self.assertEqual(bt.claude_account(os.path.join(self.dir, "none.json")), {})
+        self.assertIn("claude auth login", bt.account_text({})[1])
+        self.assertEqual(bt.wifi_target({"ota": 1, "wifi": "up", "ip": "10.0.0.5"}), "10.0.0.5")
+        self.assertIsNone(bt.wifi_target({"ota": 0, "wifi": "up", "ip": "10.0.0.5"}))
+        self.assertIsNone(bt.wifi_target({"ota": 1, "wifi": "off"}))
 
     def test_bridge_call_without_a_bridge_is_none(self):
         with open(self.cfg, "w", encoding="utf-8") as f:

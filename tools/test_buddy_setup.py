@@ -1,6 +1,13 @@
 """Tests for the board installer's offline parts (no board, no esptool run).
 Run: python -m unittest test_buddy_setup"""
+import hashlib
+import json
+import os
+import shutil
+import socket
 import struct
+import tempfile
+import threading
 import unittest
 import zlib
 from unittest import mock
@@ -66,6 +73,81 @@ class TestVersions(unittest.TestCase):
             with open(bs.MANIFEST, "w", encoding="utf-8") as f:
                 json.dump({"version": "1.2.3"}, f)
             self.assertEqual(bs.bundled_version(), "1.2.3")
+
+
+class FakeBoard(threading.Thread):
+    """The board's WiFi update server (src/net/ota.cpp) on localhost: it
+    already holds `same`, takes the rest, checks token and MD5."""
+
+    def __init__(self, token, same=()):
+        super().__init__(daemon=True)
+        self.srv = socket.socket()
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(1)
+        self.port, self.token, self.same, self.got = self.srv.getsockname()[1], token, same, {}
+
+    def run(self):
+        c, _ = self.srv.accept()
+        f = c.makefile("rwb")
+        for line in f:
+            h = json.loads(line)
+            if h["tok"] != self.token:
+                f.write(b"err token\n")
+                break
+            if h["part"] in self.same:
+                f.write(b"same\n")
+                f.flush()
+                continue
+            f.write(b"go\n")
+            f.flush()
+            data = f.read(h["size"])
+            self.got[h["part"]] = data
+            f.write(b"ok\n" if hashlib.md5(data).hexdigest() == h["md5"] else b"err md5\n")
+            f.flush()
+        f.close()
+        c.close()
+        self.srv.close()
+
+
+class TestWifiUpdate(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for _, name, _ in bs.OTA_PARTS:
+            with open(os.path.join(self.dir, name), "wb") as f:
+                f.write(os.urandom(10000))
+        p = mock.patch.object(bs, "FW_DIR", self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def board(self, **kw):
+        b = FakeBoard("0123456789abcdef", **kw)
+        b.start()
+        p = mock.patch.object(bs, "OTA_PORT", b.port)
+        p.start()
+        self.addCleanup(p.stop)
+        return b
+
+    def test_sends_only_what_the_board_lacks(self):
+        b = self.board(same=("fs",))
+        self.assertEqual(bs.wifi_update("127.0.0.1", "0123456789abcdef"), 1)
+        with open(os.path.join(self.dir, "firmware.bin"), "rb") as f:
+            self.assertEqual(b.got, {"app": f.read()})
+
+    def test_a_wrong_token_is_refused(self):
+        self.board()
+        with self.assertRaises(bs.SetupError):
+            bs.wifi_update("127.0.0.1", "ffffffffffffffff")
+
+    def test_regions_match_the_partition_table(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "partitions.csv"), encoding="utf-8") as f:
+            rows = [[c.strip() for c in l.split(",")] for l in f if l.strip() and l[0] != "#"]
+        at = {r[0]: int(r[3], 16) for r in rows}
+        addr = {n: a for n, a, _ in bs.REGIONS}
+        self.assertEqual((addr[bs.NVS], addr[bs.OTADATA], addr["firmware.bin"],
+                          addr["littlefs.bin"]),
+                         (at["nvs"], at["otadata"], at["app0"], at["littlefs"]))
 
 
 class TestBoards(unittest.TestCase):

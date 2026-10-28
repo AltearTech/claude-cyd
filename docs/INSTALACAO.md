@@ -131,6 +131,9 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
 - **Ícone**: laranja = conectada; cinza = procurando; escuro = iniciando o bridge.
   Clique para abrir as configurações; botão direito para o menu.
 - **Configurações**:
+  - *Conta do Claude*: nome, e-mail, organização e plano da conta logada no Claude Code
+    deste PC (é dela que vêm os limites de uso que a CYD mostra; troque com `claude auth
+    login`);
   - *Placa conectada*: MAC, versão, orientação, WiFi/IP, RAM e a versão que o PC tem;
     *Tela: Deitada / Em pé* com **Aplicar** (a placa reinicia na nova posição);
     *Bateria: Não tem / Tem* com **Aplicar** (sem bateria o topo mostra sempre `USB`;
@@ -156,7 +159,11 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
   espera enquanto uma janela dele estiver aberta (o assistente pode estar gravando uma
   placa) e nunca volta para um commit mais antigo que o instalado. O registro fica em
   `buddy_update.log` e `buddy_tray.log`; desligue em *Atualizar sozinho pelo GitLab*.
-- **Atualizar a placa**: quando a placa informa uma versão mais antiga que a do PC (ou nenhuma),
+- **Atualizar a placa pelo WiFi**: uma placa na versão 1.3.0 ou mais nova, com o WiFi
+  ligado, é atualizada pela rede, sem cabo (o assistente oferece *Atualizar pelo WiFi*;
+  *Usar o cabo* continua lá). A **primeira** atualização para a 1.3.0 precisa do cabo,
+  porque muda a tabela de partições.
+- **Atualizar a placa pelo cabo**: quando a placa informa uma versão mais antiga que a do PC (ou nenhuma),
   aparece um balão na bandeja. A atualização grava só o firmware e o personagem que
   mudaram e **mantém** o token, o WiFi, a orientação e as estatísticas. Precisa do cabo.
 - **Resetar e reinstalar**: apaga tudo (WiFi, estatísticas, calibração do toque) e

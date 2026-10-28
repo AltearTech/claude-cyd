@@ -274,4 +274,32 @@ void renderConnect(const ConnView &v, bool full) {
   }
 }
 
+void renderUpdating(const char *what, int pct) {
+  static const char *shown = nullptr; // the part on screen: a new one repaints all
+  if (pct < 0) {
+    shown = nullptr;
+    return;
+  }
+  TFT_eSPI &t = ui::tft();
+  int W = t.width(), H = t.height(), cy = H / 2;
+  int bx = 20, bw = W - 40, by = cy + 22, bh = 16;
+  if (what != shown) {
+    shown = what;
+    t.fillScreen(C_BG);
+    ui::drawMascot(t, W / 2 - 30, cy - 92, 5, C_CORAL);
+    ui::gtext("Atualizando", W / 2, ui::capMid(&Silk24, cy - 22), &Silk24, C_CORAL,
+              C_BG, C_BASELINE);
+    line((String(what) + " pelo WiFi").c_str(), cy + 4, C_TEXT);
+    ui::drawPanel(t, bx, by, bw, bh, 4, C_BG, C_EDGE);
+    line("não desligue a placa", H - 22, C_MUTED);
+  }
+  int fw = (bw - 6) * pct / 100;
+  if (fw > 0)
+    t.fillRect(bx + 3, by + 3, fw, bh - 6, C_CORAL);
+  char b[8];
+  snprintf(b, sizeof(b), "%d%%", pct);
+  ui::blitText(W / 2 - 30, by + bh + 4, 60, 22, b, W / 2,
+               ui::capMid(&VT25, by + bh + 15), &VT25, C_TEXT, C_BG, C_BASELINE, 60);
+}
+
 } // namespace screens

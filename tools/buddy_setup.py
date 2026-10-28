@@ -30,16 +30,21 @@ CFG = os.path.join(os.path.expanduser("~"), ".claude", "buddy.json")
 PIO_ESPTOOL = os.path.join(os.path.expanduser("~"), ".platformio", "packages",
                            "tool-esptoolpy")
 USB_VIDS = {0x1A86, 0x10C4, 0x0403, 0x303A}  # CH340/CH9102, CP210x, FTDI, Espressif
-NVS = "nvs"  # REGIONS entry built here, not read from FW_DIR
+NVS, OTADATA = "nvs", "otadata"  # REGIONS entries built here, not read from FW_DIR
 REGIONS = (("bootloader.bin", 0x1000, "carregador"),
            ("partitions.bin", 0x8000, "partições"),
            (NVS, 0x9000, "token"),
+           (OTADATA, 0xE000, "início"),  # blank: boot app0 (a WiFi update may have moved it)
            ("firmware.bin", 0x10000, "firmware"),
            ("littlefs.bin", 0x2B0000, "personagem"))
-# an update keeps the NVS (token, WiFi, stats): only these, and only if changed
-UPDATE_REGIONS = REGIONS[3:]
+# an update keeps the NVS (token, WiFi, stats): the rest, each only if changed
+# (the partition table moved to two app slots in 1.3.0)
+UPDATE_REGIONS = REGIONS[1:2] + REGIONS[3:]
+GENERATED = (NVS, OTADATA)
 MANIFEST = os.path.join(FW_DIR, "manifest.json")  # {"version": "1.0.0"}
 TRIES = 5
+OTA_PORT = 8789  # the board's WiFi update server (src/net/ota.h)
+OTA_PARTS = (("fs", "littlefs.bin", "personagem"), ("app", "firmware.bin", "firmware"))
 
 
 class SetupError(Exception):
@@ -76,9 +81,22 @@ def find_boards():
             if p.vid in USB_VIDS]
 
 
-def missing_images():
-    return [n for n, _, _ in REGIONS
-            if n != NVS and not os.path.isfile(os.path.join(FW_DIR, n))]
+def missing_images(regions=REGIONS):
+    return [n for n, _, _ in regions
+            if n not in GENERATED and not os.path.isfile(os.path.join(FW_DIR, n))]
+
+
+def _region_files(token=None, rot=None):
+    """{region name: path}: the images in FW_DIR plus a temp file for each
+    generated region (NVS only with a token). Delete the temp ones after."""
+    files = {n: os.path.join(FW_DIR, n) for n, _, _ in REGIONS if n not in GENERATED}
+    for name, data in ((OTADATA, b"\xff" * 0x2000),
+                       (NVS, build_nvs(token, rot) if token else None)):
+        if data is not None:
+            fd, files[name] = tempfile.mkstemp(suffix="-%s.bin" % name)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+    return files
 
 
 def bundled_version():
@@ -315,15 +333,16 @@ def _write(port, addr, path, label, i, n, expect_mac, progress, log):
 
 def update(port, expect_mac, progress=lambda i, n, label, pct: None, log=lambda s: None):
     """Brings a board to the bundled firmware without touching its NVS (token,
-    WiFi, stats): firmware and character pack, each only if the chip's own MD5
-    of it differs, then a boot check. Returns the token the board booted with."""
-    gone = [n for n, _, _ in UPDATE_REGIONS if not os.path.isfile(os.path.join(FW_DIR, n))]
+    WiFi, stats): partition table, a blank otadata, firmware and character
+    pack, each only if the chip's own MD5 of it differs, then a boot check.
+    Returns the token the board booted with."""
+    gone = missing_images(UPDATE_REGIONS)
     if gone:
         raise SetupError("faltam as imagens do firmware: %s" % ", ".join(gone))
-    n = len(UPDATE_REGIONS)
+    n, files = len(UPDATE_REGIONS), _region_files()
     try:
         for i, (name, addr, label) in enumerate(UPDATE_REGIONS):
-            path = os.path.join(FW_DIR, name)
+            path = files[name]
             progress(i, n, "comparando " + label, 0)
             rc, out = run_esptool(port, ["verify_flash"] + _FLASH_ARGS + ["0x%X" % addr, path])
             _check_mac(out, expect_mac)
@@ -334,6 +353,10 @@ def update(port, expect_mac, progress=lambda i, n, label, pct: None, log=lambda 
     except Exception:
         reset_to_app(port)
         raise
+    finally:
+        for name in GENERATED:
+            if name in files:
+                os.remove(files[name])
     progress(n, n, "conferindo", 100)
     seen = boot_token(port)
     if seen is None:
@@ -350,14 +373,12 @@ def install(port, token, expect_mac, progress=lambda i, n, label, pct: None,
     gone = missing_images()
     if gone:
         raise SetupError("faltam as imagens do firmware: %s" % ", ".join(gone))
-    fd, nvs_path = tempfile.mkstemp(suffix="-nvs.bin")
-    with os.fdopen(fd, "wb") as f:
-        f.write(build_nvs(token, rot))
+    files = _region_files(token, rot)
     try:
         try:
             for i, (name, addr, label) in enumerate(REGIONS):
-                path = nvs_path if name == NVS else os.path.join(FW_DIR, name)
-                _write(port, addr, path, label, i, len(REGIONS), expect_mac, progress, log)
+                _write(port, addr, files[name], label, i, len(REGIONS), expect_mac,
+                       progress, log)
         except Exception:
             reset_to_app(port)
             raise
@@ -370,7 +391,61 @@ def install(port, token, expect_mac, progress=lambda i, n, label, pct: None,
             raise SetupError("a placa subiu com outro token (a configuração não pegou)")
         log("placa ligou com o token certo")
     finally:
-        os.remove(nvs_path)
+        for name in GENERATED:
+            os.remove(files[name])
+
+
+def wifi_update(ip, token, progress=lambda i, n, label, pct: None, log=lambda s: None,
+                timeout=30):
+    """Sends the bundled character pack and firmware to a board on WiFi
+    (src/net/ota.h): each part the board doesn't already hold, then it
+    restarts into them. Returns how many parts were written (0: it was
+    already up to date, no restart). Raises SetupError with a pt-BR reason."""
+    import hashlib
+    import socket
+    gone = [f for _, f, _ in OTA_PARTS if not os.path.isfile(os.path.join(FW_DIR, f))]
+    if gone:
+        raise SetupError("faltam as imagens do firmware: %s" % ", ".join(gone))
+    try:
+        s = socket.create_connection((ip, OTA_PORT), timeout=timeout)
+    except OSError as e:
+        raise SetupError("a CYD não atendeu pelo WiFi em %s (%s)" % (ip, e))
+    rx = s.makefile("rb")
+
+    def answer():
+        line = rx.readline().decode("utf-8", "replace").strip()
+        if not line or line.startswith("err"):
+            raise SetupError("a CYD recusou a atualização: %s"
+                             % (line[4:] or "fechou a conexão"))
+        return line
+
+    wrote, n = 0, len(OTA_PARTS)
+    try:
+        for i, (part, name, label) in enumerate(OTA_PARTS):
+            with open(os.path.join(FW_DIR, name), "rb") as f:
+                data = f.read()
+            progress(i, n, label, 0)
+            head = {"tok": token, "part": part, "size": len(data),
+                    "md5": hashlib.md5(data).hexdigest()}
+            s.sendall((json.dumps(head) + "\n").encode())
+            if answer() == "same":
+                log("%s já está igual" % label)
+                continue
+            for at in range(0, len(data), 4096):
+                s.sendall(data[at:at + 4096])
+                progress(i, n, label, (at + 4096) * 100 // len(data) if at + 4096 < len(data)
+                         else 100)
+            answer()  # "ok": written and its MD5 checked by the board
+            log("%s gravado pelo WiFi" % label)
+            wrote += 1
+    except OSError as e:
+        raise SetupError("a conexão com a CYD caiu no meio (%s): tente de novo (a parte "
+                         "que não chegou inteira não é usada)" % e)
+    finally:
+        rx.close()
+        s.close()
+    progress(n, n, "reiniciando", 100)
+    return wrote
 
 
 def new_token():

@@ -50,9 +50,23 @@ subagente) e `pj` (lista de projetos, até 12):
 
 | `t` | Campos |
 |---|---|
-| `info` | `name`, `ver`, `mac`, `rot`, `batt`, `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
+| `info` | `name`, `ver`, `mac`, `rot`, `batt`, `ota` (1: aceita atualização pelo WiFi), `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
 | `decision` | `askId`, `decision` (`allow`/`deny`/`answer`), `pick` (bits das opções escolhidas) |
 | `open` | `p`: um quadrado foi tocado; o bridge abre a sessão daquele projeto no app do Claude |
+
+## Atualização pelo WiFi (TCP 8789)
+
+O companion conecta direto na placa (`buddy_setup.wifi_update`). Para cada parte, na
+ordem `fs` (personagem) e `app` (firmware):
+
+1. PC → placa: `{"tok": "<token>", "part": "fs" | "app", "size": N, "md5": "<32 hex>"}` e `\n`.
+2. Placa → PC: `same` (ela já tem exatamente isso: pula), `go` ou `err <motivo>`.
+3. Depois do `go`, o PC manda os N bytes; a placa grava no outro slot (ou no LittleFS),
+   confere o MD5 e responde `ok` ou `err <motivo>`.
+
+O PC fecha a conexão e a placa reinicia se gravou alguma parte. Sem o token certo, nada
+é gravado. Uma parte que não chegou inteira é descartada (a placa segue no firmware de
+antes). Enquanto recebe, a tela mostra *Atualizando* com o progresso.
 
 ## API HTTP do bridge (127.0.0.1:8787)
 

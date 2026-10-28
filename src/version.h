@@ -4,4 +4,4 @@
 // images it carries (buddy_firmware/manifest.json, written from this line by
 // the PC installer) and offers to update an older board. Bump it with every
 // release that boards should get.
-#define FW_VERSION "1.2.0" // 1.2.0: "USB" battery glyph on the cable, cell set by the PC
+#define FW_VERSION "1.3.1" // 1.3.1: no PC user folder in the image; 1.3.0: updates over WiFi

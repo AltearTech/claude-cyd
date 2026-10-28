@@ -401,6 +401,26 @@ static void pollBootButton(uint32_t now) {
 // cell actually dies (the brownout is the gauge's calibration + cycle-end
 // signal; the module's protection board guards the cell) -- so near the end
 // we just checkpoint everything more often to shrink the loss window.
+// The PC asked for a restart (orientation, a WiFi update): a cold boot, so the
+// counters go to NVS first.
+static void restartNow() {
+  saveStatsIfChanged(storage, true);
+  historySaveIfChanged(storage, true);
+  battery::saveIfChanged(true);
+  delay(300); // let the answer leave
+  ESP.restart();
+}
+
+// The screen while the PC sends an update over WiFi; the old screen comes back
+// if nothing was written.
+static void otaProgress(const char *what, int pct) {
+  if (!screenOn)
+    wakeScreen();
+  renderUpdating(what, pct);
+  if (pct < 0)
+    forceRedraw = true;
+}
+
 static void pollBattery(uint32_t now) {
   battery::setWifi(net::hub.state().wifi != "off"); // joined or still joining
   // a USB host means USB power; a dumb charger (no data) can't be told apart
@@ -474,6 +494,7 @@ void setup() {
   net::hub.setWifiHooks(
       [](const char *ssid, const char *pass) { wifiLink.configure(ssid, pass); },
       [] { wifiLink.off(); });
+  wifiLink.setOtaProgress(otaProgress);
   net::hub.begin(); // WiFi joins if it has credentials
 
   display.tft().fillScreen(TFT_BLACK);
@@ -511,13 +532,11 @@ void loop() {
     storage.putInt("rot", r);
     s.rot = r;
     net::hub.sendInfo(nullptr);
-    if (change) {
-      saveStatsIfChanged(storage, true); // the restart is a cold boot
-      historySaveIfChanged(storage, true);
-      delay(300); // let the answer leave
-      ESP.restart();
-    }
+    if (change)
+      restartNow();
   }
+  if (s.restartReq) // a WiFi update was written (net/ota.cpp)
+    restartNow();
   // ---- the PC says whether a cell is fitted ("batt"): kept in NVS ----
   if (s.battReq >= 0) {
     battery::setHasBattery(s.battReq == 1);

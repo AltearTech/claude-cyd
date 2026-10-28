@@ -15,6 +15,8 @@ flowchart LR
   BR <-->|"linhas JSON · USB (CH340, 115200)"| CYD["CYD<br/>firmware"]
   BR <-->|"linhas JSON · TCP 8788 (WiFi)"| CYD
   SETUP -->|"USB (carregador da ROM)"| CYD
+  SETUP -->|"atualização · TCP 8789 (WiFi)"| CYD
+  TRAY -.->|"git ls-remote / clone raso"| GL["GitLab<br/>altear/claude-cyd"]
 ```
 
 - **Hook** (`buddy_hook.py`): roda a cada evento do Claude Code, calcula o estado
@@ -30,10 +32,13 @@ flowchart LR
 - **Companion** (`buddy_tray.py`): ícone na bandeja, configurações e assistente. Não
   hospeda o bridge: ele o inicia quando `GET /` não responde (o que também o impede de
   fechar por ociosidade) e pede `POST /quit` para aplicar configurações novas. Instância
-  única pelo mutex `Local\ClaudeCydTray`.
+  única pelo mutex `Local\ClaudeCydTray`. Mostra a conta do Claude Code do PC (lida do
+  `.claude.json`, sem rede: é a dos limites de uso) e se atualiza sozinho pelo GitLab.
 - **Instalador da placa** (`buddy_setup.py`): acha a placa pelo VID do chip USB, lê o MAC,
   monta a NVS (token e orientação), grava pela ROM do ESP32 e confere o boot. Enquanto
   grava, fixa o `buddy.json` em WiFi e para o bridge (`UsbHold`), para ninguém pegar a porta.
+  Numa placa 1.3.0 ou mais nova no WiFi, `wifi_update()` manda o firmware e o personagem
+  pela rede (porta 8789), sem cabo.
 - **Firmware**: um *hub* recebe as mensagens de qualquer link e atualiza o estado; as
   telas desenham a partir dele.
 
@@ -41,13 +46,15 @@ flowchart LR
 
 | Arquivo | Conteúdo |
 |---|---|
-| `buddy.json` | configuração: `token`, `python`, `transport`, `device`, `port`, `open_sessions`, `usage`, `tray`, `budget`, `host` |
+| `buddy.json` | configuração: `token`, `python`, `transport`, `device`, `port`, `open_sessions`, `usage`, `tray`, `budget`, `host`, `repo`, `auto_update` |
 | `buddy_tokens.json` | contagem de tokens/ações/turnos do dia, por sessão (lida incrementalmente do transcript) |
 | `buddy_queue.json` | sessões e subagentes vivos (a fila e a tela de agentes) |
 | `buddy_rt.json` | janela de intensidade (ferramentas por minuto) |
 | `buddy_device.json` | o último IP que a placa informou no WiFi |
-| `buddy_firmware/` | imagens que o assistente grava + `manifest.json` (versão) |
+| `buddy_firmware/` | imagens que o assistente grava + `manifest.json` (versão, commit) |
+| `buddy_repo/` | clone raso do GitLab de onde veio a última atualização automática |
 | `buddy_tray.log` | erros do companion (ele não tem console) |
+| `buddy_update.log` | saída da última instalação automática |
 
 Nenhum desses arquivos vai para o repositório.
 
@@ -64,8 +71,15 @@ por PWM, LED RGB, sensor de luz (LDR) e o botão BOOT (GPIO 0) como tecla extra.
 | Nome | Início | Tamanho | Conteúdo |
 |---|---|---|---|
 | nvs | 0x9000 | 20 KB | configuração (abaixo) |
-| app0 | 0x10000 | 2,6 MB | firmware |
+| otadata | 0xE000 | 8 KB | qual dos dois firmwares liga |
+| app0 | 0x10000 | 1,3 MB | firmware (o cabo grava sempre aqui) |
+| app1 | 0x160000 | 1,3 MB | firmware (a atualização pelo WiFi alterna entre os dois) |
 | littlefs | 0x2B0000 | 1,3 MB | animações do Clawd (`data/clawd`) |
+
+Até a 1.2.0 havia um único firmware de 2,6 MB. A primeira atualização para a 1.3.0 precisa
+do cabo: ela grava a tabela nova e um `otadata` em branco (a placa liga pelo app0) e mantém
+a NVS, que não mudou de lugar. Daí em diante dá para atualizar pelo WiFi. O firmware ocupa
+~85% de um slot.
 
 ### NVS (namespace `buddy`)
 

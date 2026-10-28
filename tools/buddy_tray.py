@@ -203,26 +203,57 @@ def board_info(st):
     return {}
 
 
-def board_details(dev, update=None):
-    """Two or three pt-BR lines about the board for the settings window."""
+def wifi_target(dev):
+    """The board's address when it can take an update over WiFi, else None."""
+    return dev.get("ip") if dev.get("ota") and dev.get("wifi") == "up" else None
+
+
+PLANS = {"claude_max": "Max", "claude_pro": "Pro", "claude_team": "Team",
+         "claude_enterprise": "Enterprise"}
+
+
+def claude_account(path=None):
+    """The account Claude Code is logged in with on this PC (its .claude.json,
+    no network): the one whose usage limits the CYD shows. {} if none."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+    try:
+        with open(path or os.path.join(base, ".claude.json"), encoding="utf-8") as f:
+            a = json.load(f).get("oauthAccount")
+        return a if isinstance(a, dict) else {}
+    except Exception:
+        return {}
+
+
+def account_text(a):
+    """(name · e-mail, organisation · plan) of the account, in pt-BR."""
+    if not a.get("emailAddress"):
+        return ("Nenhuma conta logada no Claude Code deste PC",
+                "rode claude auth login num terminal")
+    who = " · ".join(x for x in (a.get("displayName") or a.get("fullName"),
+                                 a["emailAddress"]) if x)
+    plan = PLANS.get(a.get("organizationType"))
+    org = [x for x in (a.get("organizationName"), plan and "plano " + plan) if x]
+    return who, " · ".join(org + ["conta do Claude Code neste PC"])
+
+
+def initials(a):
+    words = (a.get("displayName") or a.get("fullName") or a.get("emailAddress") or "?").split()
+    return "".join(w[0] for w in words[:2]).upper()
+
+
+def board_facts(dev):
+    """The eight (label, value) cells of the board card; "-" while unknown."""
     import buddy_setup as bs
-    if not dev:
-        return "Ligue a CYD no cabo USB (ou deixe-a no WiFi) para ver os dados dela."
-    a = ["versão " + (dev.get("ver") or "antiga, sem número")]
-    if dev.get("mac"):
-        a.insert(0, "MAC " + dev["mac"])
-    if dev.get("rot") in ROT_NAME:
-        a.append("tela " + ROT_NAME[dev["rot"]])
     wifi = dev.get("wifi")
-    b = ["WiFi " + (dev["ip"] if wifi == "up" and dev.get("ip") else
-                    {"off": "desligado", "connecting": "conectando"}.get(wifi, wifi or "?"))]
-    if dev.get("heap"):
-        b.append("RAM livre %d KB" % (dev["heap"] // 1024))
-    b.append("firmware neste PC: %s" % (bs.bundled_version() or "nenhum"))
-    out = " · ".join(a) + "\n" + " · ".join(b)
-    if update:
-        out += "\nNova versão %s disponível para esta placa." % update[1]
-    return out
+    return [("Versão", dev.get("ver") or ("antiga" if dev else "-")),
+            ("Tela", ROT_NAME.get(dev.get("rot"), "-")),
+            ("Bateria", {0: "no cabo", 1: "tem bateria"}.get(dev.get("batt"), "-")),
+            ("Atualiza", ("pelo WiFi" if wifi_target(dev) else "pelo cabo") if dev else "-"),
+            ("MAC", dev.get("mac") or "-"),
+            ("WiFi", dev["ip"] if wifi == "up" and dev.get("ip") else
+             {"off": "desligado", "connecting": "conectando"}.get(wifi, "-")),
+            ("RAM livre", "%d KB" % (dev["heap"] // 1024) if dev.get("heap") else "-"),
+            ("Neste PC", "firmware " + (bs.bundled_version() or "nenhum"))]
 
 
 def run_at_login():
@@ -615,71 +646,287 @@ if sys.platform == "win32":
                 threading.Thread(target=restart_bridge, daemon=True).start()
 
 
+# ---- the look: the CYD's black and Claude orange, flat cards -----------------
+BG, SIDE, CARD, EDGE = "#141414", "#0F0F0F", "#1E1E1E", "#2A2A2A"
+TEXT, MUTED, TINT, ACCENT, RED = "#F5F5F5", "#9A9A9A", "#2A1A12", "#E67541", "#F07167"
+FONT, BOLD = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
+
+
+def apply_theme(root):
+    """Every window of the app in the CYD's colours (ttk "clam" takes them)."""
+    from tkinter import ttk
+    s = ttk.Style(root)
+    s.theme_use("clam")
+    s.configure(".", background=BG, foreground=TEXT, fieldbackground=CARD, bordercolor=EDGE,
+                lightcolor=EDGE, darkcolor=EDGE, troughcolor=EDGE, focuscolor=ACCENT,
+                selectbackground=TINT, selectforeground=TEXT, insertcolor=TEXT, font=FONT,
+                arrowcolor=TEXT)
+    s.map(".", foreground=[("disabled", "#5A5A5A")])
+    for pre, bg in (("", BG), ("Card.", CARD), ("Side.", SIDE)):
+        s.configure(pre + "TFrame", background=bg)
+        s.configure(pre + "TLabel", background=bg, foreground=TEXT)
+        s.configure(pre + "Muted.TLabel", background=bg, foreground=MUTED)
+        for kind in ("TRadiobutton", "TCheckbutton"):
+            s.configure(pre + kind, background=bg, foreground=TEXT, indicatorbackground=BG,
+                        indicatorforeground=ACCENT, upperbordercolor=MUTED,
+                        lowerbordercolor=MUTED)
+            s.map(pre + kind, background=[("active", bg)],
+                  indicatorbackground=[("pressed", TINT), ("selected", BG)])
+    s.configure("Title.TLabel", font=("Segoe UI Semibold", 13))
+    s.configure("Chip.TLabel", background=TINT, foreground=ACCENT, padding=(10, 3))
+    s.configure("ChipOff.TLabel", background=EDGE, foreground=MUTED, padding=(10, 3))
+    for name, bg, fg, hover, down in (("TButton", CARD, TEXT, "#262626", EDGE),
+                                      ("Accent.TButton", ACCENT, "#1A0D06", "#F0874F", "#C9602F"),
+                                      ("Nav.TButton", SIDE, MUTED, "#1A1A1A", "#1A1A1A"),
+                                      ("NavOn.TButton", TINT, ACCENT, TINT, TINT)):
+        edge = "#3A3A3A" if name == "TButton" else bg
+        s.configure(name, background=bg, foreground=fg, bordercolor=edge, lightcolor=bg,
+                    darkcolor=bg, padding=(14, 6) if name[:3] == "Nav" else (12, 5),
+                    anchor="w" if name[:3] == "Nav" else "center",
+                    font=BOLD if name == "Accent.TButton" else FONT)
+        s.map(name, background=[("pressed", down), ("active", hover)],
+              lightcolor=[("pressed", down), ("active", hover)],
+              darkcolor=[("pressed", down), ("active", hover)],
+              foreground=[("active", TEXT if name == "Nav.TButton" else fg)])
+    s.configure("TEntry", fieldbackground=CARD, foreground=TEXT, bordercolor="#3A3A3A",
+                lightcolor=CARD, darkcolor=CARD, padding=4)
+    s.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=TEXT,
+                bordercolor="#3A3A3A", lightcolor=CARD, darkcolor=CARD)
+    s.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", TEXT)],
+          selectbackground=[("readonly", CARD)], selectforeground=[("readonly", TEXT)])
+    for opt, v in (("background", CARD), ("foreground", TEXT), ("selectBackground", TINT),
+                   ("selectForeground", ACCENT)):
+        root.option_add("*TCombobox*Listbox." + opt, v)
+    s.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=EDGE,
+                bordercolor=EDGE, lightcolor=ACCENT, darkcolor=ACCENT)
+    root.configure(background=BG)
+
+
+def card(parent, accent=False):
+    """A flat card: 1 px rim (orange for the one thing to act on)."""
+    import tkinter as tk
+    rim = ACCENT if accent else EDGE
+    return tk.Frame(parent, background=CARD, highlightbackground=rim, highlightcolor=rim,
+                    highlightthickness=1, padx=14, pady=10)
+
+
+def draw_clawd(cv, x, y, s, col):
+    """Clawd (MASCOT, 12 x 7 cells of s px) on a Tk canvas."""
+    for row, cells in enumerate(MASCOT):
+        for c, ch in enumerate(cells):
+            if ch == "#":
+                cv.create_rectangle(x + c * s, y + row * s, x + c * s + s - 1, y + row * s + s - 1,
+                                    fill=col, outline=col)
+
+
 # ---- the settings window (tkinter, on the main thread) ------------------------
 class Settings:
+    PAGES = (("board", "Placa"), ("account", "Conta"), ("link", "Conexão"),
+             ("behavior", "Comportamento"))
+
     def __init__(self, root, app):
         import tkinter as tk
         from tkinter import ttk
+        self.tk, self.ttk = tk, ttk
         self.app, self.results = app, queue.Queue()
+        self.account = claude_account()
         cfg = load_cfg()
-        w = self.win = tk.Toplevel(root)
+        w = self.win = tk.Toplevel(root, background=BG)
         w.title("Claude CYD")
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
-        f = ttk.Frame(w, padding=14)
-        f.grid(sticky="nsew")
-        # the board: what it reports, its screen orientation, update / reinstall
-        board = ttk.LabelFrame(f, text="Placa conectada", padding=10)
-        board.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
-        self.status = tk.StringVar(value="...")
-        ttk.Label(board, textvariable=self.status, font=("Segoe UI", 10, "bold")).grid(
-            row=0, column=0, columnspan=3, sticky="w")
-        self.details = tk.StringVar()
-        ttk.Label(board, textvariable=self.details, justify="left").grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(2, 8))
-        ttk.Label(board, text="Tela:").grid(row=2, column=0, sticky="nw")
-        self.rot, self.rot_known = tk.IntVar(value=1), False
-        rf = ttk.Frame(board)
-        rf.grid(row=2, column=1, sticky="w", padx=(6, 0))
-        for i, (v, label) in enumerate(ROTATIONS):
-            ttk.Radiobutton(rf, text=label, value=v, variable=self.rot).grid(
-                row=i, column=0, sticky="w")
-        ttk.Button(board, text="Aplicar", command=self.apply_rot).grid(
-            row=2, column=2, sticky="ne", padx=(10, 0))
-        ttk.Label(board, text="Bateria:").grid(row=3, column=0, sticky="nw", pady=(6, 0))
-        self.batt, self.batt_known = tk.IntVar(value=0), False
-        bf = ttk.Frame(board)
-        bf.grid(row=3, column=1, sticky="w", padx=(6, 0), pady=(6, 0))
-        for i, (v, label) in enumerate(BATTERY):
-            ttk.Radiobutton(bf, text=label, value=v, variable=self.batt).grid(
-                row=i, column=0, sticky="w")
-        ttk.Button(board, text="Aplicar", command=self.apply_batt).grid(
-            row=3, column=2, sticky="ne", padx=(10, 0), pady=(6, 0))
-        self.board_msg = tk.StringVar()
-        ttk.Label(board, textvariable=self.board_msg, wraplength=380).grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        bb = ttk.Frame(board)
-        bb.grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        ttk.Button(bb, text="Atualizar a CYD...",
-                   command=lambda: app.commands.put("update")).grid(row=0, column=0)
-        ttk.Button(bb, text="Resetar e reinstalar...",
-                   command=lambda: app.commands.put("reinstall")).grid(row=0, column=1,
-                                                                        padx=(6, 0))
+        side = ttk.Frame(w, style="Side.TFrame", padding=(8, 14))
+        side.grid(row=0, column=0, sticky="ns")
+        brand = ttk.Frame(side, style="Side.TFrame")
+        brand.grid(row=0, column=0, sticky="w", padx=8, pady=(0, 16))
+        cv = tk.Canvas(brand, width=36, height=21, background=SIDE, highlightthickness=0)
+        draw_clawd(cv, 0, 0, 3, ACCENT)
+        cv.grid(row=0, column=0)
+        ttk.Label(brand, text="Claude CYD", style="Side.TLabel",
+                  font=("Segoe UI Semibold", 11)).grid(row=0, column=1, padx=(8, 0))
+        self.nav = {}
+        for i, (key, label) in enumerate(self.PAGES):
+            self.nav[key] = ttk.Button(side, text=label, style="Nav.TButton", width=16,
+                                       command=lambda k=key: self.show(k))
+            self.nav[key].grid(row=i + 1, column=0, sticky="ew", pady=1)
+        ttk.Button(side, text="+  Nova CYD", style="Nav.TButton", width=16,
+                   command=lambda: app.commands.put("install")).grid(
+            row=len(self.PAGES) + 1, column=0, sticky="ew", pady=(14, 0))
 
-        con = ttk.LabelFrame(f, text="Conexão com a CYD", padding=10)
-        con.grid(row=1, column=0, columnspan=2, sticky="ew")
+        main = ttk.Frame(w, padding=(20, 16, 20, 14))
+        main.grid(row=0, column=1, sticky="nsew")
+        main.columnconfigure(0, weight=1)
+        self.pages = {}
+        for key, label in self.PAGES:  # stacked in one cell: it fits the tallest
+            p = self.pages[key] = ttk.Frame(main)
+            p.grid(row=0, column=0, sticky="nsew")
+            p.columnconfigure(0, weight=1)
+            getattr(self, "page_" + key)(p, cfg)
+        foot = ttk.Frame(main)
+        foot.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        foot.columnconfigure(0, weight=1)
+        self.saved = tk.StringVar()
+        ttk.Label(foot, textvariable=self.saved, style="Muted.TLabel").grid(
+            row=0, column=0, sticky="e", padx=(0, 10))
+        ttk.Button(foot, text="Salvar", command=self.save).grid(row=0, column=1)
+        ttk.Button(foot, text="Fechar", command=self.close).grid(row=0, column=2, padx=(6, 0))
+        self.show("board")
+        self.tick()
+        w.lift()
+        w.focus_force()
+
+    def show(self, key):
+        self.pages[key].tkraise()
+        for k, b in self.nav.items():
+            b.configure(style="NavOn.TButton" if k == key else "Nav.TButton")
+
+    def title(self, p, text, row=0):
+        self.ttk.Label(p, text=text, style="Title.TLabel").grid(row=row, column=0, sticky="w",
+                                                                pady=(0, 10))
+
+    def radios(self, parent, row, label, var, options, apply):
+        ttk = self.ttk
+        ttk.Label(parent, text=label, style="Card.Muted.TLabel").grid(row=row, column=0,
+                                                                      sticky="nw", pady=(2, 6))
+        f = ttk.Frame(parent, style="Card.TFrame")
+        f.grid(row=row, column=1, sticky="w", padx=(10, 0), pady=(0, 6))
+        for i, (v, text) in enumerate(options):
+            ttk.Radiobutton(f, text=text, value=v, variable=var,
+                            style="Card.TRadiobutton").grid(row=i, column=0, sticky="w")
+        ttk.Button(parent, text="Aplicar", command=apply).grid(row=row, column=2, sticky="ne",
+                                                              padx=(10, 0))
+
+    # -- pages --
+    def page_board(self, p, cfg):
+        tk, ttk = self.tk, self.ttk
+        head = ttk.Frame(p)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        head.columnconfigure(0, weight=1)
+        ttk.Label(head, text="Placa conectada", style="Title.TLabel").grid(row=0, column=0,
+                                                                         sticky="w")
+        self.chip = ttk.Label(head, style="ChipOff.TLabel")
+        self.chip.grid(row=0, column=1, sticky="e")
+        # the update offer: shown while the board is older than this PC's images
+        up = self.up_card = card(p, accent=True)
+        up.columnconfigure(0, weight=1)
+        self.up_title, self.up_sub = tk.StringVar(), tk.StringVar()
+        ttk.Label(up, textvariable=self.up_title, style="Card.TLabel", font=BOLD).grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(up, textvariable=self.up_sub, style="Card.Muted.TLabel").grid(
+            row=1, column=0, sticky="w")
+        ub = ttk.Frame(up, style="Card.TFrame")
+        ub.grid(row=0, column=1, rowspan=2, sticky="e", padx=(10, 0))
+        self.up_cable = ttk.Button(ub, text="Pelo cabo",
+                                   command=lambda: self.app.commands.put("update:cable"))
+        self.up_cable.grid(row=0, column=0)
+        self.up_wifi = ttk.Button(ub, text="Atualizar pelo WiFi", style="Accent.TButton",
+                                  command=lambda: self.app.commands.put("update:wifi"))
+        self.up_wifi.grid(row=0, column=1, padx=(6, 0))
+        facts = card(p)
+        facts.grid(row=2, column=0, sticky="ew", pady=(0, 10))
+        self.facts = []
+        for i in range(8):
+            cell = ttk.Frame(facts, style="Card.TFrame")
+            cell.grid(row=i // 4, column=i % 4, sticky="w", pady=(0 if i < 4 else 8, 0))
+            lv, vv = tk.StringVar(), tk.StringVar()
+            ttk.Label(cell, textvariable=lv, style="Card.Muted.TLabel").grid(sticky="w")
+            ttk.Label(cell, textvariable=vv, style="Card.TLabel").grid(sticky="w")
+            self.facts.append((lv, vv))
+        for c in range(4):
+            facts.columnconfigure(c, minsize=128)
+        self.account_card(p, 3)
+        adj = card(p)
+        adj.grid(row=4, column=0, sticky="ew")
+        adj.columnconfigure(1, weight=1)
+        self.rot, self.rot_known = tk.IntVar(value=1), False
+        self.batt, self.batt_known = tk.IntVar(value=0), False
+        self.radios(adj, 0, "Tela", self.rot, ROTATIONS, self.apply_rot)
+        self.radios(adj, 1, "Bateria", self.batt, BATTERY, self.apply_batt)
+        self.board_msg = tk.StringVar()
+        ttk.Label(adj, textvariable=self.board_msg, style="Card.Muted.TLabel",
+                  wraplength=440).grid(row=2, column=0, columnspan=3, sticky="w")
+        ttk.Button(p, text="Resetar e reinstalar...",
+                   command=lambda: self.app.commands.put("reinstall")).grid(
+            row=5, column=0, sticky="w", pady=(10, 0))
+
+    def account_card(self, p, row):
+        tk, ttk, a = self.tk, self.ttk, self.account
+        c = card(p)
+        c.grid(row=row, column=0, sticky="ew", pady=(0, 10))
+        c.columnconfigure(1, weight=1)
+        av = tk.Canvas(c, width=36, height=36, background=CARD, highlightthickness=0)
+        av.create_oval(1, 1, 35, 35, fill=TINT, outline=TINT)
+        av.create_text(18, 18, text=initials(a), fill=ACCENT, font=BOLD)
+        av.grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        top, sub = account_text(a)
+        ttk.Label(c, text=top, style="Card.TLabel", font=BOLD).grid(row=0, column=1, sticky="w")
+        ttk.Label(c, text=sub, style="Card.Muted.TLabel").grid(row=1, column=1, sticky="w")
+
+    def page_account(self, p, cfg):
+        ttk = self.ttk
+        self.title(p, "Conta do Claude")
+        self.account_card(p, 1)
+        ttk.Label(p, text="Os limites de uso que a CYD mostra (5 horas e semana) são desta "
+                  "conta: o bridge pergunta ao Claude Code deste PC. A CYD não guarda conta "
+                  "nenhuma, só mostra o que o PC manda. Para trocar de conta, rode "
+                  "claude auth login num terminal.", style="Muted.TLabel", wraplength=500,
+                  justify="left").grid(row=2, column=0, sticky="w", pady=(0, 14))
+        tok = str(cfg.get("token", ""))
+        self.token_shown = False
+        self.token = self.tk.StringVar(value="•" * len(tok))
+        t = card(p)
+        t.grid(row=3, column=0, sticky="ew")
+        t.columnconfigure(1, weight=1)
+        ttk.Label(t, text="Token do PC", style="Card.Muted.TLabel").grid(row=0, column=0,
+                                                                         sticky="w")
+        ttk.Label(t, textvariable=self.token, style="Card.TLabel",
+                  font=("Consolas", 10)).grid(row=0, column=1, sticky="w", padx=(10, 10))
+        ttk.Button(t, text="Mostrar", command=lambda: self.toggle_token(tok)).grid(
+            row=0, column=2)
+        ttk.Label(t, text="As placas instaladas por este PC usam este token.",
+                  style="Card.Muted.TLabel").grid(row=1, column=0, columnspan=3, sticky="w",
+                                                  pady=(6, 0))
+
+    def page_link(self, p, cfg):
+        tk, ttk = self.tk, self.ttk
+        self.title(p, "Conexão com a CYD")
+        con = card(p)
+        con.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.transport = tk.StringVar(value=str(cfg.get("transport", "auto")).lower())
         for i, (key, label) in enumerate(TRANSPORTS):
-            ttk.Radiobutton(con, text=label, value=key, variable=self.transport).grid(
-                row=i, column=0, columnspan=2, sticky="w")
-        ttk.Label(con, text="Endereço na rede (opcional):").grid(row=3, column=0, sticky="w",
-                                                              pady=(8, 0))
+            ttk.Radiobutton(con, text=label, value=key, variable=self.transport,
+                            style="Card.TRadiobutton").grid(row=i, column=0, columnspan=2,
+                                                            sticky="w")
+        ttk.Label(con, text="Endereço na rede (opcional)", style="Card.Muted.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(10, 0))
         self.device = tk.StringVar(value=str(cfg.get("device", "")))
         ttk.Entry(con, textvariable=self.device, width=26).grid(row=3, column=1, sticky="w",
-                                                                pady=(8, 0), padx=(6, 0))
+                                                                pady=(10, 0), padx=(10, 0))
+        wifi = card(p)
+        wifi.grid(row=2, column=0, sticky="ew")
+        ttk.Label(wifi, text="WiFi da CYD (vai pelo cabo USB)", style="Card.TLabel",
+                  font=BOLD).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.ssid, self.pw = tk.StringVar(), tk.StringVar()
+        for r, (label, var, show) in enumerate((("Rede", self.ssid, ""),
+                                                ("Senha", self.pw, "•")), start=1):
+            ttk.Label(wifi, text=label, style="Card.Muted.TLabel").grid(row=r, column=0,
+                                                                        sticky="w", pady=2)
+            ttk.Entry(wifi, textvariable=var, width=26, show=show).grid(
+                row=r, column=1, sticky="w", padx=(10, 0), pady=2)
+        bw = ttk.Frame(wifi, style="Card.TFrame")
+        bw.grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Button(bw, text="Enviar para a CYD", command=self.send_wifi).grid(row=0, column=0)
+        ttk.Button(bw, text="Desligar o WiFi", command=lambda: self.send_wifi(off=True)).grid(
+            row=0, column=1, padx=(6, 0))
+        self.wifi_msg = tk.StringVar()
+        ttk.Label(wifi, textvariable=self.wifi_msg, style="Card.Muted.TLabel",
+                  wraplength=440).grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
 
-        beh = ttk.LabelFrame(f, text="Comportamento", padding=10)
-        beh.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+    def page_behavior(self, p, cfg):
+        tk, ttk = self.tk, self.ttk
+        self.title(p, "Comportamento")
+        beh = card(p)
+        beh.grid(row=1, column=0, sticky="ew")
         self.open_sessions = tk.BooleanVar(value=cfg.get("open_sessions", True) is not False)
         self.usage = tk.BooleanVar(value=cfg.get("usage", True) is not False)
         self.tray = tk.BooleanVar(value=cfg.get("tray", True) is not False)
@@ -691,49 +938,8 @@ class Settings:
                 (self.tray, "Abrir este app sozinho quando o Claude for usado"),
                 (self.login, "Iniciar com o Windows"),
                 (self.auto_update, "Atualizar sozinho pelo GitLab (confere a cada 6 h)"))):
-            ttk.Checkbutton(beh, text=label, variable=var).grid(row=i, column=0, sticky="w")
-
-        wifi = ttk.LabelFrame(f, text="WiFi da CYD (vai pelo cabo USB)", padding=10)
-        wifi.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.ssid, self.pw = tk.StringVar(), tk.StringVar()
-        ttk.Label(wifi, text="Rede:").grid(row=0, column=0, sticky="w")
-        ttk.Entry(wifi, textvariable=self.ssid, width=26).grid(row=0, column=1, sticky="w",
-                                                              padx=(6, 0))
-        ttk.Label(wifi, text="Senha:").grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Entry(wifi, textvariable=self.pw, width=26, show="•").grid(
-            row=1, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
-        bw = ttk.Frame(wifi)
-        bw.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        ttk.Button(bw, text="Enviar para a CYD", command=self.send_wifi).grid(row=0, column=0)
-        ttk.Button(bw, text="Desligar o WiFi", command=lambda: self.send_wifi(off=True)).grid(
-            row=0, column=1, padx=(6, 0))
-        self.wifi_msg = tk.StringVar()
-        ttk.Label(wifi, textvariable=self.wifi_msg, wraplength=330).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
-
-        tok = str(cfg.get("token", ""))
-        self.token_shown = False
-        self.token = tk.StringVar(value="•" * len(tok))
-        row = ttk.Frame(f)
-        row.grid(row=4, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        ttk.Label(row, text="Token do PC:").grid(row=0, column=0)
-        ttk.Label(row, textvariable=self.token, font=("Consolas", 10)).grid(row=0, column=1,
-                                                                          padx=(6, 6))
-        ttk.Button(row, text="Mostrar", width=8,
-                   command=lambda: self.toggle_token(tok)).grid(row=0, column=2)
-
-        ttk.Button(f, text="Instalar numa CYD nova...",
-                   command=lambda: app.commands.put("install")).grid(
-            row=5, column=0, sticky="w", pady=(14, 0))
-        bar = ttk.Frame(f)
-        bar.grid(row=5, column=1, sticky="e", pady=(14, 0))
-        self.saved = tk.StringVar()
-        ttk.Label(bar, textvariable=self.saved).grid(row=0, column=0, padx=(0, 10))
-        ttk.Button(bar, text="Salvar", command=self.save).grid(row=0, column=1)
-        ttk.Button(bar, text="Fechar", command=self.close).grid(row=0, column=2, padx=(6, 0))
-        self.tick()
-        w.lift()
-        w.focus_force()
+            ttk.Checkbutton(beh, text=label, variable=var, style="Card.TCheckbutton").grid(
+                row=i, column=0, sticky="w", pady=2)
 
     def toggle_token(self, tok):
         self.token_shown = not self.token_shown
@@ -741,10 +947,24 @@ class Settings:
 
     def tick(self):
         st = self.app.last
-        _, text = status_text(st)
-        self.status.set("CYD " + text)
+        state, text = status_text(st)
+        self.chip.configure(text=text, style="Chip.TLabel" if state == "up" else "ChipOff.TLabel")
         dev = board_info(st)
-        self.details.set(board_details(dev, self.app.update))
+        upd = self.app.update
+        if upd:
+            ip = wifi_target(dev)
+            self.up_title.set("Nova versão %s" % upd[1])
+            self.up_sub.set("a placa está na %s · o token e o WiFi ficam" % upd[0])
+            self.up_wifi.configure(text="Atualizar pelo WiFi" if ip else "Atualizar pelo cabo",
+                                   command=lambda: self.app.commands.put(
+                                       "update:wifi" if ip else "update:cable"))
+            (self.up_cable.grid if ip else self.up_cable.grid_remove)()
+            self.up_card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        else:
+            self.up_card.grid_remove()
+        for (lv, vv), (label, value) in zip(self.facts, board_facts(dev)):
+            lv.set(label)
+            vv.set(value)
         if dev and "rot" in dev and not self.rot_known:  # the board's, once
             self.rot.set(dev["rot"])
             self.rot_known = True
@@ -839,7 +1059,7 @@ class Wizard:
     it brings an older board to this PC's version instead, keeping its token
     and WiFi."""
 
-    def __init__(self, root, app, update=False, reinstall=False):
+    def __init__(self, root, app, update=False, reinstall=False, via=None):
         import tkinter as tk
         from tkinter import ttk
         import buddy_setup as bs
@@ -848,14 +1068,18 @@ class Wizard:
         self.q = queue.Queue()  # (kind, payload) from the worker threads
         self.hold = None        # bs.UsbHold while the board's port is ours
         self.busy = False
-        w = self.win = tk.Toplevel(root)
+        w = self.win = tk.Toplevel(root, background=BG)
         w.title("Atualizar a CYD" if update else
                 "Resetar e reinstalar a CYD" if reinstall else "Instalar numa CYD nova")
         w.resizable(False, False)
         w.protocol("WM_DELETE_WINDOW", self.close)
-        self.body = ttk.Frame(w, padding=16)
+        self.body = ttk.Frame(w, padding=18)
         self.body.grid(sticky="nsew")
-        self.page_find()
+        ip = wifi_target(board_info(app.last)) if via == "wifi" else None
+        if ip:  # "Atualizar pelo WiFi" was the click: straight to it
+            self.page_wifi(ip)
+        else:
+            self.page_find(cable=via == "cable")
         self.poll()
         w.lift()
         w.focus_force()
@@ -864,33 +1088,42 @@ class Wizard:
     def clear(self, title):
         for c in self.body.winfo_children():
             c.destroy()
-        self.ttk.Label(self.body, text=title, font=("Segoe UI", 13, "bold")).grid(
-            row=0, column=0, sticky="w", pady=(0, 8))
+        self.ttk.Label(self.body, text=title, style="Title.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 10))
         self.row = 1
 
     def para(self, text, **kw):
-        lbl = self.ttk.Label(self.body, text=text, wraplength=400, justify="left", **kw)
+        lbl = self.ttk.Label(self.body, text=text, wraplength=420, justify="left", **kw)
         lbl.grid(row=self.row, column=0, sticky="w", pady=(0, 8))
         self.row += 1
         return lbl
 
+    def logbox_here(self):
+        self.logbox = self.tk.Text(self.body, width=58, height=7, font=("Consolas", 9),
+                                   relief="flat", background=CARD, foreground=MUTED,
+                                   insertbackground=TEXT, highlightthickness=1,
+                                   highlightbackground=EDGE, padx=8, pady=6)
+        self.logbox.grid(row=self.row, column=0, sticky="w", pady=(10, 0))
+        self.row += 1
+
     def buttons(self, *specs):
+        """A row of buttons on the right; the last one is the step's main action."""
         bar = self.ttk.Frame(self.body)
         bar.grid(row=self.row, column=0, sticky="e", pady=(10, 0))
         out = []
         for i, (text, cmd) in enumerate(specs):
-            b = self.ttk.Button(bar, text=text, command=cmd)
+            b = self.ttk.Button(bar, text=text, command=cmd,
+                                style="Accent.TButton" if i == len(specs) - 1 else "TButton")
             b.grid(row=0, column=i, padx=(6 if i else 0, 0))
             out.append(b)
         self.row += 1
         return out
 
     # -- pages --
-    def page_find(self):
+    def page_find(self, cable=False):
         self.release()
         if self.update_mode:
-            st = getattr(self.app, "last", None)
-            dev = (st[1].get("device") or {}) if st and st[0] == 200 else {}
+            dev = board_info(getattr(self.app, "last", None))
             upd = getattr(self.app, "update", None)
             old = upd[0] if upd else (dev.get("ver") or "?")
             new = self.bs.bundled_version() or "?"
@@ -898,21 +1131,29 @@ class Wizard:
             self.para("A placa está na versão %s e este PC tem a %s. A atualização troca "
                       "o firmware e o personagem (só o que mudou) e mantém o token, o WiFi "
                       "e as estatísticas." % (old, new))
-            self.para("Ela precisa do cabo USB: ligue a CYD nele se estiver só no WiFi.",
-                      foreground="#666666")
+            ip = None if cable else wifi_target(dev)
+            if ip:
+                self.para("Ela está no WiFi (%s): a atualização vai pela rede, sem cabo."
+                          % ip)
+                self.buttons(("Cancelar", self.close),
+                             ("Usar o cabo", lambda: self.page_find(cable=True)),
+                             ("Atualizar pelo WiFi", lambda: self.page_wifi(ip)))
+                return
+            self.para("Ela precisa do cabo USB: ligue a CYD nele. (Pelo WiFi só a partir "
+                      "da versão 1.3.0, com o WiFi dela ligado.)", foreground=MUTED)
         elif self.reinstall:
             self.clear("Resetar e reinstalar a CYD")
             self.para("Apaga tudo na placa (WiFi, estatísticas e calibração do toque) e grava "
                       "o sistema de novo, do zero, com o token deste PC. Serve para uma placa "
                       "com problema ou para começar limpo. Ela precisa estar no cabo USB.")
             self.para("Depois, o WiFi dela precisa ser configurado de novo.",
-                      foreground="#b3261e")
+                      foreground=RED)
         else:
             self.clear("Instalar numa CYD nova")
             self.para("Ligue a CYD nova no USB deste PC, com um cabo que passe dados. "
                       "O assistente grava o sistema completo nela (firmware, personagem e "
                       "o token deste PC) e ela já sai conversando com este computador.")
-            self.para("Isso apaga tudo o que estiver na placa.", foreground="#b3261e")
+            self.para("Isso apaga tudo o que estiver na placa.", foreground=RED)
         self.port = self.tk.StringVar()
         self.combo = self.ttk.Combobox(self.body, textvariable=self.port, state="readonly",
                                        width=46)
@@ -923,7 +1164,7 @@ class Wizard:
         if gone:
             self.para("Faltam as imagens do firmware (%s) em %s. Rode o "
                       "tools\\install_pc.py de novo." % (", ".join(gone), self.bs.FW_DIR),
-                      foreground="#b3261e")
+                      foreground=RED)
         _, self.next_btn = self.buttons(("Cancelar", self.close),
                                         ("Avançar", self.page_confirm))
         self.next_btn.state(["disabled"])
@@ -996,11 +1237,8 @@ class Wizard:
         self.bar = self.ttk.Progressbar(self.body, length=400, maximum=100)
         self.bar.grid(row=self.row, column=0, sticky="w")
         self.row += 1
-        self.logbox = self.tk.Text(self.body, width=54, height=7, font=("Consolas", 9),
-                                   relief="flat", background="#f3f3f3")
-        self.logbox.grid(row=self.row, column=0, sticky="w", pady=(10, 0))
-        self.row += 1
-        self.para("Leva uns 5 minutos. Não tire o cabo.", foreground="#666666")
+        self.logbox_here()
+        self.para("Leva uns 5 minutos. Não tire o cabo.", foreground=MUTED)
         self.busy = True
         port, mac, rot = self.port_now, self.mac, self.rot.get()
 
@@ -1019,6 +1257,36 @@ class Wizard:
                 self.q.put(("fail", str(e)))
             finally:
                 self.release()
+
+        threading.Thread(target=go, daemon=True).start()
+
+    def page_wifi(self, ip):
+        self.clear("Atualizando pelo WiFi")
+        self.step = self.para("preparando...")
+        self.bar = self.ttk.Progressbar(self.body, length=400, maximum=100)
+        self.bar.grid(row=self.row, column=0, sticky="w")
+        self.row += 1
+        self.logbox_here()
+        self.para("Leva 1 ou 2 minutos. Deixe a CYD ligada e no WiFi.", foreground=MUTED)
+        self.busy = True
+        tok, new = load_cfg().get("token", ""), self.bs.bundled_version()
+
+        def go():
+            say = lambda s: self.q.put(("log", s))
+            try:
+                if self.bs.wifi_update(ip, tok, lambda *p: self.q.put(("prog", p)), say):
+                    say("esperando a CYD reiniciar e voltar...")
+                    end = time.monotonic() + 90
+                    while board_info(self.app.last).get("ver") != new:
+                        if time.monotonic() > end:
+                            raise self.bs.SetupError("a CYD não voltou em 90 s: veja se a "
+                                                     "tela acendeu")
+                        time.sleep(2)
+                else:
+                    say("a CYD já tinha estas imagens")
+                self.q.put(("done", None))
+            except Exception as e:
+                self.q.put(("fail", str(e)))
 
         threading.Thread(target=go, daemon=True).start()
 
@@ -1041,7 +1309,7 @@ class Wizard:
             self.clear("Não deu certo")
             self.para(error)
             self.para("A placa não estraga com isso: dá para tentar de novo.",
-                      foreground="#666666")
+                      foreground=MUTED)
             self.buttons(("Fechar", self.close), ("Tentar de novo", self.page_find))
 
     def poll(self):
@@ -1059,7 +1327,7 @@ class Wizard:
                 else:
                     self.info.configure(text="Não consegui falar com a placa. Tire e ligue o "
                                         "cabo; se não der, segure o botão BOOT ao ligar.",
-                                        foreground="#b3261e")
+                                        foreground=RED)
             elif kind == "prog":
                 i, n, label, pct = v
                 self.bar["value"] = min(100, (i * 100 + pct) / n)
@@ -1120,8 +1388,9 @@ class App:
                 self.notified = key
                 self.tray.balloon("Nova versão para a CYD",
                                   "A placa está na versão %s e a %s já está neste PC. "
-                                  "Clique aqui para atualizar (o token e o WiFi ficam)."
-                                  % self.update)
+                                  "Clique aqui para atualizar%s (o token e o WiFi ficam)."
+                                  % (self.update + (" pelo WiFi, sem cabo"
+                                                    if wifi_target(dev) else "",)))
         self.tray.set_status(state, tip)
 
     def run(self):
@@ -1137,6 +1406,7 @@ class App:
         self.updater.start()
         root = tk.Tk()
         root.withdraw()
+        apply_theme(root)
         try:
             if not os.path.isfile(ICON):
                 write_icon(ICON)
@@ -1153,12 +1423,13 @@ class App:
                         self.settings.win.lift()
                     else:
                         self.settings = Settings(root, self)
-                elif cmd in ("install", "update", "reinstall"):
+                elif cmd in ("install", "reinstall") or cmd.startswith("update"):
                     if self.wizard:
                         self.wizard.win.lift()
-                    else:
-                        self.wizard = Wizard(root, self, update=cmd == "update",
-                                             reinstall=cmd == "reinstall")
+                    else:  # "update:wifi" / "update:cable": the board card's buttons
+                        self.wizard = Wizard(root, self, update=cmd.startswith("update"),
+                                             reinstall=cmd == "reinstall",
+                                             via=cmd.partition(":")[2] or None)
                 elif cmd == "quit":
                     self.sup.stopped.set()
                     restart_bridge()  # "Sair" stops the bridge too (frees the USB port)

@@ -40,6 +40,7 @@ struct AppState {
   int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
   uint8_t batt = 0;        // a battery is fitted (NVS "batt"): 1 yes, 0 cable only
   int8_t battReq = -1;     // a "batt" envelope's pick, for main.cpp to apply
+  bool restartReq = false; // a WiFi update was written: main.cpp restarts into it
   String token; // shared secret; envelopes must carry it as "tok"
   // latest session snapshot from the hook
   int total = 0, running = 0;

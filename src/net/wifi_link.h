@@ -1,5 +1,6 @@
 #pragma once
 #include "hub.h"
+#include "ota.h"
 #include "stream.h"
 #include "hal/storage.h"
 #include <WiFi.h>
@@ -29,6 +30,9 @@ public:
 
   void configure(const char *ssid, const char *pass); // persist + (re)join
   void off();                                         // forget + radio off
+  // the screen while the PC sends an update (net/ota.h); one written means
+  // hub.state().restartReq
+  void setOtaProgress(void (*fn)(const char *what, int pct)) { otaProgress_ = fn; }
 
 private:
   enum State : uint8_t { OFF, JOINING, ONLINE };
@@ -41,6 +45,8 @@ private:
   hal::Storage &store_;
   State state_ = OFF;
   WiFiServer server_{WIFI_LINK_PORT};
+  WiFiServer otaServer_{WIFI_OTA_PORT};
+  void (*otaProgress_)(const char *what, int pct) = [](const char *, int) {};
   WiFiClient clients_[MAX_CLIENTS];
   LineReader rx_[MAX_CLIENTS];
   uint32_t clientAt_[MAX_CLIENTS] = {}; // last byte received from each client

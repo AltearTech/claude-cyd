@@ -21,4 +21,9 @@ struct ConnView {
 void renderConnect(const ConnView &v, bool full);
 extern ui::Rect connWifiBtn, connBottomBtn;
 
+// The whole screen while the PC writes an update over WiFi (net/ota.h):
+// what ("firmware" / "personagem") and how far; pct < 0 = done (the next
+// call starts over).
+void renderUpdating(const char *what, int pct);
+
 } // namespace screens

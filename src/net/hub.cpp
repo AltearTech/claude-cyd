@@ -1,4 +1,5 @@
 #include "hub.h"
+#include "ota.h"    // "ota" in the info: this board takes updates over WiFi
 #include "stream.h" // ENVELOPE_MAX
 #include "version.h"
 #include <ArduinoJson.h>
@@ -237,7 +238,8 @@ void Hub::sendInfo(Transport *to) {
   // shows when the radios leave the screen short of sprite memory; lmax: the
   // slowest loop pass since the last info (touch is read once per pass);
   // ver / mac: the PC companion offers an update to an older board, and finds
-  // this board's USB port by its MAC (as esptool prints it)
+  // this board's USB port by its MAC (as esptool prints it); ota: it can send
+  // that update over WiFi instead
   uint64_t m = ESP.getEfuseMac(); // byte 0 of the MAC in the low byte
   char mac[18];
   snprintf(mac, sizeof(mac), "%02x:%02x:%02x:%02x:%02x:%02x", (unsigned)(m & 0xFF),
@@ -247,10 +249,10 @@ void Hub::sendInfo(Transport *to) {
   char j[248]; // the WiFi link frames a line in 256 B with its 7 B prefix
   snprintf(j, sizeof(j),
            "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
-           "\"rot\":%u,\"batt\":%u,\"links\":\"%s\",\"wifi\":\"%s\",\"ip\":\"%s\","
-           "\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
+           "\"rot\":%u,\"batt\":%u,\"ota\":%u,\"links\":\"%s\",\"wifi\":\"%s\","
+           "\"ip\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
            FW_VERSION, mac, (unsigned)g_state.rot, (unsigned)g_state.batt,
-           g_state.links.c_str(),
+           (unsigned)ota::available(), g_state.links.c_str(),
            g_state.wifi.c_str(), g_state.ip.c_str(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
   g_state.loopMax = 0;
