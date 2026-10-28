@@ -148,7 +148,7 @@ static void drawDeckHeader(TFT_eSPI &t, const char *note, uint16_t noteCol, bool
     ui::gtext("Agentes", 10, 20, &Silk16, C_CORAL, C_BG, L_BASELINE);
     t.drawFastHLine(8, HEAD_H, t.width() - 16, C_LINE);
   }
-  int rx = t.width() - 62; // up to the battery
+  int rx = t.width() - 102; // up to the battery and its %
   ui::blitText(nx, 4, rx - nx, 24, note, nx, 22, &VT20, noteCol, C_BG, L_BASELINE, rx - nx);
   renderBattery();
   t.fillRect(t.width() - 24, 11, 12, 10, C_BG);

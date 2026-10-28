@@ -111,7 +111,7 @@ static const char *labelText(const char *st) {
 static const uint8_t USB_GLYPHS[3][5] = {
     {5, 5, 5, 5, 7}, {7, 4, 7, 1, 7}, {6, 5, 6, 5, 6}};
 
-void renderBattery() {
+static void drawBatteryGlyph() {
   TFT_eSPI &t = tft();
   bool cable = app::battery::onCable();
   int pct = app::battery::percent();
@@ -133,12 +133,23 @@ void renderBattery() {
     t.fillRect(x + 2, y + 2, fw, h - 4, col);
 }
 
+// the glyph, and the charge in % on its left whenever a cell is fitted (on
+// the cable too: it reads as charging); room for "100%" (BATT_TEXT_W)
+static const int BATT_TEXT_W = 38;
+void renderBattery() {
+  drawBatteryGlyph();
+  int x = tft().width() - 58;
+  char b[8] = "";
+  if (app::battery::hasBattery())
+    snprintf(b, sizeof(b), "%d%%", app::battery::percent());
+  blitText(x - 4 - BATT_TEXT_W, 6, BATT_TEXT_W, 20, b, x - 4, capMid(&VT20, 15), &VT20,
+           C_MUTED, C_BG, R_BASELINE, BATT_TEXT_W);
+}
+
 void renderBatteryIfChanged() {
   static int lastKey = -1;
   int pct = app::battery::percent();
-  int key = app::battery::onCable()
-                ? -2
-                : (pct / 5) * 10 + (pct >= 20 ? 0 : (pct >= 10 ? 1 : 2));
+  int key = (app::battery::onCable() ? 1000 : 0) + (app::battery::hasBattery() ? pct : -1);
   if (key == lastKey)
     return;
   lastKey = key;
@@ -158,7 +169,7 @@ void renderTopBar() {
   t.fillRect(0, 0, t.width(), HEAD_H, C_BG);
   String name = String("< ") + (s.focus.length() ? s.focus : String("Claude"));
   gtextClamp(name.c_str(), 8, 22, &VT25, C_TEXT, C_BG, L_BASELINE,
-             t.width() - 76); // up to the battery
+             t.width() - 80 - BATT_TEXT_W); // up to the battery's %
   renderBattery();
   drawLink(t, s.linkUp);
   t.drawFastHLine(8, HEAD_H, t.width() - 16, C_LINE);

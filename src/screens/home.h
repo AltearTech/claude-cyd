@@ -32,9 +32,10 @@ void renderHeadline(const char *st);
 // the project list moves).
 void renderQueue();
 
-// Top-bar battery glyph (software gauge). renderBattery draws unconditionally
-// (full repaints); renderBatteryIfChanged repaints only when the 5% bucket or
-// warning color moved, so the loop can call it cheaply.
+// Top-bar battery glyph (software gauge) with the charge in % on its left
+// when a cell is fitted. renderBattery draws unconditionally
+// (full repaints); renderBatteryIfChanged repaints only when the % or the
+// cable state moved, so the loop can call it cheaply.
 void renderBattery();
 void renderBatteryIfChanged();
 
