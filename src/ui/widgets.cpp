@@ -53,6 +53,23 @@ void segBar(TFT_eSPI &c, int x, int y, int w, int h, int total, int on,
   }
 }
 
+// k/256 of the way from a 565 colour to white (to > 0) or black
+static uint16_t mix565(uint16_t c, bool white, int k) {
+  int r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+  int R = white ? 31 : 0, G = white ? 63 : 0, B = white ? 31 : 0;
+  r += (R - r) * k / 256;
+  g += (G - g) * k / 256;
+  b += (B - b) * k / 256;
+  return (r << 11) | (g << 5) | b;
+}
+
+uint16_t agentColor(uint8_t idx, uint8_t d) {
+  uint16_t c = AGENT_COL[idx % AGENT_COLORS];
+  if (d == 0)
+    return mix565(c, false, 154); // idle: 60% toward black
+  return d == 1 ? c : mix565(c, true, d == 2 ? 115 : 179); // 45% / 70% toward white
+}
+
 int drawChip(TFT_eSPI &c, int x, int y, const char *label, uint16_t col,
              bool filled) {
   int w = textW(label, &Silk16) + 12;

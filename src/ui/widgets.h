@@ -30,6 +30,10 @@ void drawMascot(TFT_eSPI &c, int x, int y, int scale, uint16_t col);
 void segBar(TFT_eSPI &c, int x, int y, int w, int h, int total, int on,
             uint16_t col, int prevOn = -1, int gap = 2);
 
+// An agent's colour (AGENT_COL[idx]) for its demand d (1 = its first session;
+// 2, 3+ lighter), or dimmed for an idle agent (d = 0).
+uint16_t agentColor(uint8_t idx, uint8_t d);
+
 // A state chip: a Silkscreen label in a `col` box, black on `col` (filled)
 // or `col` on black (outlined). x/y = its top-left; returns its width.
 constexpr int CHIP_H = 18;

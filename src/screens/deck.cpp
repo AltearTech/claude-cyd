@@ -24,13 +24,11 @@ static void deckLayout() {
 }
 // Clawd in a tile: 24 x 14 in its top-left corner, his subagents beside him
 static const int S = 2, MASCOT_Y = 6;
-static int mascotX(const net::Project &) { return 7; }
+static const int MASCOT_X = 7;
 // the animated box around a hopping Clawd (tile coords, see animateDeck): it
 // must stay above the name's capitals (y 27)
 static const int BOX_W = 32, BOX_H = 20;
 static const int BOB[4] = {0, -2, -3, -2};
-
-static bool live(const net::Project &p) { return p.working || p.waiting; }
 
 int deckPages() {
   int n = net::hub.state().projN;
@@ -70,49 +68,157 @@ static void drawBubble(TFT_eSPI &c, int x, int y, bool on) {
                C_BASELINE);
 }
 
-// The activity bar along a tile's foot (tile coords x, y): three orange
-// segments sweeping along while it works (frame f), all amber while it waits
-// for you, dark when idle.
+// The activity bar along a tile's foot (tile coords x, y): three segments in
+// the tile's colour sweeping along while it works (frame f), all amber while
+// it waits for you, dark when idle.
 static const int BAR_Y = 62, BAR_H = 4, BAR_SEGS = 8;
-static void drawActBar(TFT_eSPI &c, int x, int y, const net::Project &p, uint32_t f) {
+static void drawActBar(TFT_eSPI &c, int x, int y, const TileView &v, uint32_t f) {
   int w = TILE_W - 14, gap = 2;
   for (int i = 0; i < BAR_SEGS; i++) {
     bool lit = (i - (int)(f % BAR_SEGS) + BAR_SEGS) % BAR_SEGS < 3;
-    uint16_t col = p.working ? (lit ? C_CORAL : C_TRACK) : p.waiting ? C_AMBER : C_TRACK;
+    uint16_t col = v.working ? (lit ? v.col : C_TRACK) : v.waiting ? C_AMBER : C_TRACK;
     int sx = x + i * (w + gap) / BAR_SEGS, ex = x + (i + 1) * (w + gap) / BAR_SEGS - gap;
     c.fillRect(sx, y, ex - sx, BAR_H, col);
   }
 }
 
-// One tile into its sprite: a rim in orange while the agent works, amber while
-// it waits for you, Clawd (orange / grey), its subagents as small Clawds
-// beside him, the project name, what it is doing and the activity bar. The
-// sprite may hold only a band of the tile, starting at tile row `oy` (drawing
-// outside it is clipped).
-static void drawTile(TFT_eSprite &c, const net::Project &p, int oy) {
-  bool on = live(p);
+// One tile into its sprite: a rim in its colour while it works, amber while it
+// waits for you, Clawd in its colour (dimmed when idle), small Clawds for its
+// subagents, the corner (sessions, or the demand's number chip), the name,
+// what it is doing and the activity bar. The sprite may hold only a band of
+// the tile, starting at tile row `oy` (drawing outside it is clipped).
+static void drawTile(TFT_eSprite &c, const TileView &v, int oy) {
+  bool on = v.working || v.waiting;
+  uint16_t body = on ? v.col : v.dim;
   c.fillSprite(C_BG);
   ui::drawPanel(c, 0, -oy, TILE_W, TILE_H, 8, C_CARD,
-                p.working ? C_CORAL : p.waiting ? C_AMBER : C_EDGE);
-  int mx = mascotX(p);
-  ui::drawMascot(c, mx, MASCOT_Y - oy, S, on ? C_CORAL : C_IDLE);
-  for (int a = 0; a < p.agents && a < 2; a++) // up to two small subagents
-    ui::drawMascot(c, mx + 30 + a * 14, MASCOT_Y + 7 - oy, 1, on ? C_CORAL : C_IDLE);
-  if (p.waiting && !p.working)
-    drawBubble(c, TILE_W - 20, 4 - oy, true);
-  else if (p.sessions > 1) { // the session count in the top-right corner
-    char k[8];
-    snprintf(k, sizeof(k), "×%u", (unsigned)p.sessions);
-    ui::gtextC(c, k, TILE_W - 7, 18 - oy, &VT20, C_MUTED, C_CARD, R_BASELINE);
+                v.working ? v.col : v.waiting ? C_AMBER : C_EDGE);
+  int mx = MASCOT_X;
+  ui::drawMascot(c, mx, MASCOT_Y - oy, S, body);
+  for (int a = 0; a < v.mini && a < 2; a++) // up to two small subagents
+    ui::drawMascot(c, mx + 30 + a * 14, MASCOT_Y + 7 - oy, 1, body);
+  if (v.more) {
+    char m[6];
+    snprintf(m, sizeof(m), "+%u", (unsigned)v.more);
+    ui::gtextC(c, m, mx + 58, MASCOT_Y + 14 - oy, &VT18, body, C_CARD, L_BASELINE);
   }
+  if (v.waiting && !v.working)
+    drawBubble(c, TILE_W - 20, 4 - oy, true);
+  else if (v.chip && v.corner.length()) { // the demand's number, on its colour
+    c.fillRoundRect(TILE_W - 20, 4 - oy, 14, 14, 3, body);
+    ui::gtextC(c, v.corner.c_str(), TILE_W - 13, ui::capMid(&Silk16, 11 - oy), &Silk16,
+               C_BG, body, C_BASELINE);
+  } else if (v.corner.length()) // the session count
+    ui::gtextC(c, v.corner.c_str(), TILE_W - 7, 18 - oy, &VT20, C_MUTED, C_CARD, R_BASELINE);
   int tw = TILE_W - 14; // the text column: 10 / 12 letters of VT20, 12 / 14 of VT18
   // left-aligned by baseline: the name (capitals 27..38), then the activity
   // (capitals 44..54); descenders end above the bar at 62
-  ui::gtextC(c, fitName(p.name, tw, &VT20).c_str(), 7, 38 - oy, &VT20,
+  ui::gtextC(c, fitName(v.name, tw, &VT20).c_str(), 7, 38 - oy, &VT20,
              on ? C_TEXT : C_NAME_IDLE, C_CARD, L_BASELINE);
-  uint16_t col = p.working ? C_CORAL : (p.waiting ? C_AMBER : C_MUTED);
-  ui::gtextClampC(c, p.act.c_str(), 7, 54 - oy, &VT18, col, C_CARD, L_BASELINE, tw);
-  drawActBar(c, 7, BAR_Y - oy, p, 0);
+  uint16_t col = v.working ? v.col : (v.waiting ? C_AMBER : C_MUTED);
+  ui::gtextClampC(c, v.act.c_str(), 7, 54 - oy, &VT18, col, C_CARD, L_BASELINE, tw);
+  drawActBar(c, 7, BAR_Y - oy, v, 0);
+}
+
+static String tileSig(const TileView &v) {
+  return v.name + '\n' + v.act + '\n' + v.corner + '\n' + v.mini + '\n' + v.more + '\n' +
+         v.working + v.waiting + '\n' + v.col;
+}
+
+void paintTiles(const TileView *v, int n, String *shownSig) {
+  TFT_eSPI &t = ui::tft();
+  if (!deckHomeBtn.w)
+    deckLayout();
+  TFT_eSprite spr(&t); // the concrete type: its own pushImage/fill, not the screen's
+  spr.setColorDepth(16);
+  int band = 0;
+  for (int i = 0; i < DECK_PER_PAGE; i++) {
+    int x, y;
+    tileXY(i, x, y);
+    String sig = i < n ? tileSig(v[i]) : String();
+    if (sig == shownSig[i])
+      continue;
+    shownSig[i] = sig;
+    if (i >= n) {
+      t.fillRect(x, y, TILE_W, TILE_H, C_BG); // empty slot
+      continue;
+    }
+    // A whole tile is 17 KB; short of such a block, bands of 1/2, 1/4 of it
+    // (each still one pass, no flicker). shortcut: below a 9-row band the
+    // tile skips this refresh.
+    if (!band) {
+      band = TILE_H;
+      while (band >= 9 && !spr.createSprite(TILE_W, band))
+        band /= 2;
+    }
+    if (band < 9) {
+      shownSig[i] = "-"; // retried on the next refresh
+      continue;
+    }
+    for (int oy = 0; oy < TILE_H; oy += band) {
+      drawTile(spr, v[i], oy);
+      spr.pushSprite(x, y + oy, 0, 0, TILE_W, min(band, TILE_H - oy));
+    }
+  }
+  if (band >= 9)
+    spr.deleteSprite();
+}
+
+int tileAt(int n, int x, int y) {
+  for (int i = 0; i < n && i < DECK_PER_PAGE; i++) {
+    int tx, ty;
+    tileXY(i, tx, ty);
+    if (x >= tx && x < tx + TILE_W && y >= ty && y < ty + TILE_H)
+      return i;
+  }
+  return -1;
+}
+
+void animateTiles(const TileView *v, int n, uint32_t now) {
+  static uint32_t shown = 0;
+  uint32_t f = now / 130; // ~8 fps
+  if (f == shown)
+    return;
+  shown = f;
+  TFT_eSPI &t = ui::tft();
+  static TFT_eSprite box(&t); // BOX_W x BOX_H, kept for the screen's lifetime
+  if (!box.created() && !box.createSprite(BOX_W, BOX_H))
+    return;
+  for (int i = 0; i < n && i < DECK_PER_PAGE; i++) {
+    int x, y;
+    tileXY(i, x, y);
+    if (v[i].working) { // Clawd hops in place, the bar sweeps
+      box.fillSprite(C_CARD);
+      ui::drawMascot(box, 4, MASCOT_Y - 2 + BOB[f % 4], S, v[i].col);
+      box.pushSprite(x + MASCOT_X - 4, y + 2);
+      drawActBar(t, x + 7, y + BAR_Y, v[i], f); // each segment painted once: no flicker
+    } else if (v[i].waiting && f % 4 == 0) { // the "!" blinks about once a second
+      drawBubble(t, x + TILE_W - 20, y + 4, (f / 4) % 2 == 0);
+    }
+  }
+}
+
+// a project as the agents page shows it
+static TileView projView(const net::Project &p) {
+  TileView v;
+  v.name = p.name;
+  v.act = p.act;
+  v.col = ui::agentColor(p.color, 1);
+  v.dim = ui::agentColor(p.color, 0);
+  v.working = p.working;
+  v.waiting = p.waiting;
+  v.mini = min((int)p.agents, 2);
+  v.more = p.agents > 2 ? p.agents - 2 : 0;
+  if (p.sessions > 1)
+    v.corner = String("×") + p.sessions;
+  return v;
+}
+static int pageViews(int page, TileView *v) {
+  net::AppState &s = net::hub.state();
+  int n = 0;
+  for (int k = page * DECK_PER_PAGE; k < s.projN && n < DECK_PER_PAGE; k++)
+    v[n++] = projView(s.proj[k]);
+  return n;
 }
 
 // "Métricas" with a bar-chart icon; "Próx" with the page counter after it
@@ -210,84 +316,28 @@ void renderDeck(int page, bool full) {
               C_MUTED, C_BG, C_BASELINE);
     return;
   }
-  TFT_eSprite spr(&t); // the concrete type: its own pushImage/fill, not the screen's
-  spr.setColorDepth(16);
-  int band = 0;
-  for (int i = 0; i < DECK_PER_PAGE; i++) {
-    int k = page * DECK_PER_PAGE + i, x, y;
-    tileXY(i, x, y);
-    String sig;
-    if (k < s.projN) {
-      const net::Project &p = s.proj[k];
-      sig = p.name + '\n' + p.act + '\n' + p.sessions + '\n' + min((int)p.agents, 2) +
-            '\n' + p.working + '\n' + p.waiting;
-    }
-    if (sig == shownSig[i])
-      continue;
-    shownSig[i] = sig;
-    if (k >= s.projN) {
-      t.fillRect(x, y, TILE_W, TILE_H, C_BG); // empty slot
-      continue;
-    }
-    // A whole tile is 17 KB; short of such a block, bands of 1/2, 1/4 of it
-    // (each still one pass, no flicker). shortcut: below a 9-row band the
-    // tile skips this refresh.
-    if (!band) {
-      band = TILE_H;
-      while (band >= 9 && !spr.createSprite(TILE_W, band))
-        band /= 2;
-    }
-    if (band < 9) {
-      shownSig[i] = "-"; // retried on the next refresh
-      continue;
-    }
-    for (int oy = 0; oy < TILE_H; oy += band) {
-      drawTile(spr, s.proj[k], oy);
-      spr.pushSprite(x, y + oy, 0, 0, TILE_W, min(band, TILE_H - oy));
-    }
-  }
-  if (band >= 9)
-    spr.deleteSprite();
+  TileView v[DECK_PER_PAGE];
+  int n = pageViews(page, v);
+  paintTiles(v, n, shownSig);
 }
 
 int deckTileAt(int page, int x, int y) {
-  for (int i = 0; i < DECK_PER_PAGE; i++) {
-    int k = page * DECK_PER_PAGE + i, tx, ty;
-    tileXY(i, tx, ty);
-    if (k < net::hub.state().projN && x >= tx && x < tx + TILE_W && y >= ty &&
-        y < ty + TILE_H)
-      return k;
-  }
-  return -1;
+  TileView v[DECK_PER_PAGE];
+  int i = tileAt(pageViews(page, v), x, y);
+  return i < 0 ? -1 : page * DECK_PER_PAGE + i;
 }
 
 void animateDeck(int page, uint32_t now) {
-  static uint32_t shown = 0;
-  uint32_t f = now / 130; // ~8 fps
-  if (f == shown)
-    return;
-  shown = f;
-  TFT_eSPI &t = ui::tft();
-  static TFT_eSprite box(&t); // BOX_W x BOX_H, kept for the deck's lifetime
-  if (!box.created() && !box.createSprite(BOX_W, BOX_H))
-    return;
-  net::AppState &s = net::hub.state();
-  for (int i = 0; i < DECK_PER_PAGE; i++) {
-    int k = page * DECK_PER_PAGE + i, x, y;
-    if (k >= s.projN)
-      break;
-    const net::Project &p = s.proj[k];
-    tileXY(i, x, y);
-    int mx = mascotX(p);
-    if (p.working) { // Clawd hops in place, the bar sweeps
-      box.fillSprite(C_CARD);
-      ui::drawMascot(box, 4, MASCOT_Y - 2 + BOB[f % 4], S, C_CORAL);
-      box.pushSprite(x + mx - 4, y + 2);
-      drawActBar(t, x + 8, y + BAR_Y, p, f); // each segment painted once: no flicker
-    } else if (p.waiting && f % 4 == 0) { // the "!" blinks about once a second
-      drawBubble(t, x + TILE_W - 20, y + 4, (f / 4) % 2 == 0);
-    }
+  static TileView v[DECK_PER_PAGE];
+  static int n = 0;
+  static uint32_t seq = 0xFFFFFFFF;
+  static int shownPage = -1;
+  if (net::hub.state().projSeq != seq || page != shownPage) { // rebuilt on change only
+    seq = net::hub.state().projSeq;
+    shownPage = page;
+    n = pageViews(page, v);
   }
+  animateTiles(v, n, now);
 }
 
 } // namespace screens

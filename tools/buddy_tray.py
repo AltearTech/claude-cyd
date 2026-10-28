@@ -1200,7 +1200,7 @@ class Settings:
         self.login = tk.BooleanVar(value=run_at_login())
         self.auto_update = tk.BooleanVar(value=cfg.get("auto_update", True) is not False)
         for i, (var, label) in enumerate((
-                (self.open_sessions, "Ao tocar num agente, abrir a sessão no app do Claude"),
+                (self.open_sessions, "Abrir no PC (na placa) abre a sessão no app do Claude"),
                 (self.usage, "Mostrar os limites de uso do plano na CYD"),
                 (self.tray, "Abrir este app sozinho quando o Claude for usado"),
                 (self.login, LOGIN_LABEL),

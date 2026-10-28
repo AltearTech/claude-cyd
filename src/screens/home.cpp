@@ -49,7 +49,9 @@ static const Geo PORT = {120, 228, true, 126, 162, 188, 198, {164, 190, 0},
 static const Geo &G() { return landscape() ? LAND : PORT; }
 static int colLeft() { return G().centre ? G().colX - G().colW / 2 : G().colX; }
 static bool yourTurn = false; // set by renderStatic: the column holds a message
-                              // (your turn, or asleep), no cards under it
+                              // (your turn, or asleep)
+static bool cardsOn = false;  // ... and the cards are under it (not on your turn)
+static const char *const LBL[3] = {"ações", "turnos", "tempo"}; // the second card
 
 // rotating "busy" verb / idle line indices, advanced by the loop's sync signals
 static int verbIdx = 0;
@@ -204,8 +206,10 @@ void renderHeadline(const char *st) {
   static const GFXfont *const VERB[] = {&VT50, &VT25, &VT20};
   const char *v = verbText(st);
   const GFXfont *f = fitFont(v, g.colW, VERB, 3);
-  blitText(colLeft(), g.verbCy - 22, g.colW, 44, v, g.colX, capMid(f, g.verbCy), f, col,
-           C_BG, g.centre ? C_BASELINE : L_BASELINE, g.colW);
+  // its box starts under the chip: wiping from verbCy - 22 ate the chip's foot
+  int top = g.chipY + CHIP_H + 2;
+  blitText(colLeft(), top, g.colW, g.verbCy + 22 - top, v, g.colX, capMid(f, g.verbCy), f,
+           col, C_BG, g.centre ? C_BASELINE : L_BASELINE, g.colW);
 }
 
 void renderStatusBar(const char *st) {
@@ -272,8 +276,8 @@ static void drawValues(bool force) {
   for (int i = 0; i < 3; i++) {
     if (!force && !strcmp(cell[i], was[i]))
       continue;
-    if (g.rows) { // right-aligned on its row, past the label
-      int rx = c2.x + c2.w - 10, w = c2.w - 86;
+    if (g.rows) { // right-aligned on its row, past its label (never over it)
+      int rx = c2.x + c2.w - 10, w = c2.w - 28 - textW(LBL[i], &Silk16);
       blitText(rx - w, g.cell[i] - 12, w, 24, cell[i], rx, capMid(&VT25, g.cell[i]), &VT25,
                C_TEXT, C_CARD, R_BASELINE, w);
     } else { // centred under its label
@@ -334,7 +338,6 @@ static void drawCards() {
   gtext("7 dias", c1.x + c1.w - 10, capMid(&Silk16, g.lblCy), &Silk16, C_DIM, C_CARD,
         R_BASELINE);
   drawPanel(t, c2.x, c2.y, c2.w, c2.h, 8, C_CARD, C_EDGE);
-  static const char *const LBL[3] = {"ações", "turnos", "tempo"};
   for (int i = 0; i < 3; i++) {
     if (g.rows) { // label left on its row, a divider under all but the last
       gtext(LBL[i], c2.x + 10, capMid(&Silk16, g.cell[i]), &Silk16, C_MUTED, C_CARD,
@@ -370,16 +373,18 @@ void renderStatic(const char *st) {
   clearAroundClawd();
   bool asleep = !strcmp(st, "sleep");
   yourTurn = needsYou(st) || asleep;
+  cardsOn = !needsYou(st);
   chipShown = ""; // the chip and the pips in full
   pipsShown = -1;
   renderHeadline(st);
-  if (asleep) { // nobody at the PC: a quiet screen, no numbers
+  if (asleep) { // nobody at the PC: the column says so, today's numbers stay
     static const char *const L[3] = {"o Claude", "não está", "em uso"};
     static const char *const P[3] = {"o Claude não está", "em uso", ""};
     const char *const *m = landscape() ? L : P;
     for (int i = 0; i < 3 && g.msgCy[i]; i++)
       gtext(m[i], g.colX, capMid(&VT25, g.msgCy[i]), &VT25, C_MUTED, C_BG,
             g.centre ? C_BASELINE : L_BASELINE);
+    drawCards();
     return;
   }
   if (yourTurn) { // the column says why; Entendi takes the cards' place
@@ -424,7 +429,7 @@ void rollStats(uint32_t now, const char *st) {
     lastDurSec = durSec;
     ch = true;
   }
-  if (yourTurn || needsYou(st)) // no cards on the your-turn screen
+  if (!cardsOn || needsYou(st)) // no cards on the your-turn screen
     return;
   drawPips(false);
   if (ch)

@@ -110,40 +110,40 @@ Log real de uma sessão com dois subagentes em segundo plano, um com uma falha:
 
 ### Fase 2: placa — cores e dados
 
-- [ ] `ui/theme.h`: `AGENT_COL[6]` + `agentTone(idx, demanda)` /
+- [x] `ui/theme.h`: `AGENT_COL[6]` + `agentTone(idx, demanda)` /
       `agentDim(idx)` (RGB565).
-- [ ] `net::Project.color` (do `pj`). Tela Agentes: Clawd, borda, barra e
+- [x] `net::Project.color` (do `pj`). Tela Agentes: Clawd, borda, barra e
       ação na cor do agente. "Sua vez" continua amarelo, e o ocioso fica
       escurecido.
-- [ ] `hub`: envelope `subs` → `AppState.subs[6]` (`SubTile`: nome, ação,
+- [x] `hub`: envelope `subs` → `AppState.subs[6]` (`SubTile`: nome, ação,
       demanda, principal?, trabalhando, ações, início, `Run runs[5]`),
       `subsProj`, `subsN`, `subsSeq`.
-- [ ] Gravar pela WiFi e conferir as cores com projetos reais.
+- [x] Gravar pela WiFi e conferir as cores com projetos reais.
 
 ### Fase 3: tela Subagentes
 
-- [ ] `screens/deck.cpp`: `drawTile` passa a receber uma `TileView` (nome, ação,
+- [x] `screens/deck.cpp`: `drawTile` passa a receber uma `TileView` (nome, ação,
       cor da borda, cor do Clawd, tamanho do Clawd, chip, mini-Clawds, barra),
       usada pelas duas telas.
-- [ ] `screens/subs.cpp`: cabeçalho `< projeto` na cor do agente + "N
+- [x] `screens/subs.cpp`: cabeçalho `< projeto` na cor do agente + "N
       subagentes"; até 6 blocos (as sessões primeiro, cada uma seguida dos
       seus subagentes); barra de baixo com **Painel**. Animação como na tela
       Agentes.
-- [ ] `main.cpp`: toque num bloco de Agentes → Subagentes (manda `view`).
+- [x] `main.cpp`: toque num bloco de Agentes → Subagentes (manda `view`).
       `<` → Agentes (manda `view ""`). Painel → painel do projeto (o
       `setFocus` de hoje). Se o projeto sair da lista, volta para Agentes.
       Uma pergunta ou permissão continua passando na frente, como hoje.
-- [ ] Sem subagentes: só o bloco da sessão, e o toque nele leva a Execuções.
+- [x] Sem subagentes: só o bloco da sessão, e o toque nele leva a Execuções.
 
 ### Fase 4: tela Execuções
 
-- [ ] `screens/runs.cpp`: cabeçalho `< tipo` + "projeto · demanda"; Clawd na
+- [x] `screens/runs.cpp`: cabeçalho `< tipo` + "projeto · demanda"; Clawd na
       cor da demanda, a tarefa, o estado, as ações e o tempo; barra; as 5
       execuções (rodando agora em destaque, ✓ verde, ✗ vermelho, idade);
       **Abrir no PC** (a mensagem `open` de hoje).
-- [ ] As idades andam sozinhas na placa (início em `millis()`), e só a linha
+- [x] As idades andam sozinhas na placa (início em `millis()`), e só a linha
       que mudou é repintada.
-- [ ] Bloco que sumiu (subagente terminou): volta para Subagentes.
+- [x] Bloco que sumiu (subagente terminou): volta para Subagentes.
 
 ### Fase 5: fechamento
 

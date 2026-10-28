@@ -135,10 +135,11 @@ static void applyEvent(JsonVariant d) {
       p.clip = (const char *)(e[9] | "");
       p.waiting = (e[10] | 0) != 0;
       p.start = millis() - (uint32_t)(e[11] | 0) * 1000UL;
+      p.color = e[12] | 0;
       Project &o = s.proj[n++];
       // only what a tile draws repaints the page; the rest just rides along
       if (o.name != p.name || o.act != p.act || o.sessions != p.sessions ||
-          o.working != p.working || o.agents != p.agents)
+          o.working != p.working || o.agents != p.agents || o.color != p.color)
         same = false;
       o = p;
     }
@@ -157,6 +158,46 @@ static void applyEvent(JsonVariant d) {
 // "ask" envelope -> show the Allow/Deny prompt (or, with "q", a question and its
 // options); the decision goes back out on every live link (the bridge relays it
 // to the polling hook).
+// "subs" envelope -> the open project's subagents screen:
+// {"p","c","n","t":[[kind m/s, demand, name, act, working, waiting, tools, age s,
+// [[tool, target, state, age s], ...]], ...]}
+static void applySubs(JsonVariant d) {
+  AppState &s = g_state;
+  uint32_t now = millis();
+  s.subsProj = (const char *)(d["p"] | "");
+  s.subsColor = d["c"] | 0;
+  s.subsTotal = d["n"] | 0;
+  uint8_t n = 0;
+  for (JsonVariant v : d["t"].as<JsonArray>()) {
+    if (n >= MAX_SUBS)
+      break;
+    JsonArray e = v.as<JsonArray>();
+    SubTile &t = s.subs[n++];
+    t.main = !strcmp(e[0] | "", "m");
+    t.demand = e[1] | 1;
+    t.name = (const char *)(e[2] | "");
+    t.act = (const char *)(e[3] | "");
+    t.working = (e[4] | 0) != 0;
+    t.waiting = (e[5] | 0) != 0;
+    t.tools = e[6] | 0;
+    t.start = now - (uint32_t)(e[7] | 0) * 1000UL;
+    t.runN = 0;
+    for (JsonVariant rv : e[8].as<JsonArray>()) {
+      if (t.runN >= MAX_RUNS)
+        break;
+      JsonArray r = rv.as<JsonArray>();
+      Run &o = t.runs[t.runN++];
+      o.tool = (const char *)(r[0] | "");
+      o.arg = (const char *)(r[1] | "");
+      o.st = r[2] | 0;
+      o.at = now - (uint32_t)(r[3] | 0) * 1000UL;
+    }
+  }
+  s.subsN = n;
+  s.subsSeq++;
+  s.dirty = true;
+}
+
 static void applyAsk(JsonVariant d) {
   g_state.askTool = (const char *)(d["tool"] | "this tool");
   g_state.askCmd = (const char *)(d["c"] | "");
@@ -316,6 +357,8 @@ void Hub::loop() {
       applyAsk(env["d"]);
     } else if (!strcmp(kind, "usage")) {
       applyUsage(env["d"]);
+    } else if (!strcmp(kind, "subs")) {
+      applySubs(env["d"]);
     } else if (!strcmp(kind, "hello")) {
       if (from)
         sendInfo(from); // who we are + where WiFi stands

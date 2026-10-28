@@ -14,11 +14,12 @@ o companion para Windows.
 
 | Na placa | No PC (companion na bandeja) |
 |---|---|
-| **Agentes**: um quadrado por projeto, com o Clawd animado enquanto trabalha e um "!" quando é a sua vez; tocar abre o projeto na placa **e** a sessão no app do Claude | Ícone do Clawd: laranja (conectada) ou cinza (procurando) |
+| **Agentes**: um quadrado por projeto, cada um na sua cor, com o Clawd animado enquanto trabalha e um "!" quando é a sua vez; tocar abre os **Subagentes** dele | Ícone do Clawd: laranja (conectada) ou cinza (procurando) |
+| **Subagentes**: as sessões do projeto e os subagentes de cada uma (mesma cor = mesma demanda); tocar abre as **Execuções** (as últimas ferramentas, rodando / ok / erro) e *Abrir no PC* traz a sessão no app do Claude | |
 | **Projeto**: estado, sessões e subagentes, tokens de hoje e dos últimos 7 dias, ações, turnos e tempo | Janela com os dados da placa: MAC, versão, orientação, WiFi/IP, RAM |
 | **Pergunta** (AskUserQuestion): o nome do projeto, a pergunta inteira (a fonte diminui ou ganha uma página própria) e as opções | Tela **deitada ou em pé**, trocada pelo PC |
 | **Permitir ferramenta**: Negar / Permitir | Conexão: automática, só cabo USB ou só WiFi |
-| **Uso do Claude**: medidores da sessão de 5 h, da semana e do Fable | WiFi da placa pelo cabo, limites de uso, abrir a sessão ao tocar |
+| **Uso do Claude**: medidores da sessão de 5 h, da semana e do Fable | WiFi da placa pelo cabo, limites de uso, abrir a sessão em *Abrir no PC* |
 | **Conexão sem cabo**: WiFi configurado pelo celular com QR | **Assistente**: instalar numa CYD nova, atualizar, resetar e reinstalar |
 | **Ajustes** (toque longo): silêncio, brilho, estatísticas, calibração do toque | Aviso quando a placa está numa versão antiga |
 

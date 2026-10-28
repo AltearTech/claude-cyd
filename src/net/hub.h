@@ -15,6 +15,26 @@ struct Project {
   long long tokensAll = 0;  // ... over their lifetimes
   int tools = 0, turns = 0; // ... today
   uint32_t start = 0;       // millis() its oldest live session began
+  uint8_t color = 0;        // its colour (AGENT_COL index), kept while it's listed
+};
+
+// One tile of the subagents screen ("subs" envelope): a session of the open
+// project or one of its subagents, with its latest tool calls.
+struct Run {
+  String tool, arg;   // "Bash", "pytest -q"
+  uint8_t st = 0;     // 0 running, 1 ok, 2 error
+  uint32_t at = 0;    // millis() it began
+};
+constexpr int MAX_RUNS = 5, MAX_SUBS = 6;
+struct SubTile {
+  String name, act;   // "principal" / the subagent's type; activity / description
+  uint8_t demand = 1; // which session (1 = the oldest) it belongs to
+  bool main = false;  // the session itself (not a subagent)
+  bool working = false, waiting = false;
+  uint16_t tools = 0; // tool calls so far
+  uint32_t start = 0; // millis() it began
+  Run runs[MAX_RUNS]; // newest first
+  uint8_t runN = 0;
 };
 constexpr int MAX_PROJECTS = 12; // two pages of six tiles
 
@@ -97,6 +117,12 @@ struct AppState {
   // one arrived (0 = never); usageSeq bumps on each.
   Meter useSession, useWeek, useFable;
   uint32_t usageAt = 0, usageSeq = 0;
+  // the subagents screen of subsProj ("subs" envelope, sent after a "view"
+  // message names it); subsTotal = tiles it has in all; subsSeq bumps on each
+  SubTile subs[MAX_SUBS];
+  uint8_t subsN = 0, subsTotal = 0, subsColor = 0;
+  String subsProj;
+  uint32_t subsSeq = 0;
   // optional daily token budget (from buddy.json); 0 = unset -> no budget gauge.
   long budget = 0;
   // on-device approval of a pending tool call (the PermissionRequest hook sends

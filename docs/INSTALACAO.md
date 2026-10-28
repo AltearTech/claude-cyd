@@ -151,7 +151,7 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
     com bateria, `USB` no cabo do PC e a carga estimada longe dele);
     **Atualizar a CYD...** e **Resetar e reinstalar...**.
   - *Conexão*: automática (cabo, depois WiFi), só cabo, só WiFi; endereço fixo opcional.
-  - *Comportamento*: abrir a sessão no app do Claude ao tocar num agente; mostrar os
+  - *Comportamento*: abrir a sessão no app do Claude em *Abrir no PC* (tela Execuções); mostrar os
     limites de uso; abrir o app sozinho quando o Claude for usado; iniciar com o Windows;
     atualizar sozinho pelo GitLab.
   - *Token do PC* (oculto, com *Mostrar*).
@@ -204,7 +204,7 @@ Tudo acima vale também no Linux. As diferenças:
   também estão no menu de aplicativos, e os avisos chegam como notificações.
 - **Porta da placa**: `/dev/ttyUSB0` (ou `/dev/ttyACM0`) no lugar de `COM14`.
 - **Iniciar com o sistema**: cria `~/.config/autostart/claude-cyd.desktop`.
-- **Tocar num agente** abre a sessão no app do Claude pelo `xdg-open`.
+- **Abrir no PC** (tela Execuções) abre a sessão no app do Claude pelo `xdg-open`.
 - **Limites de uso**: precisam do `claude` (CLI) no PATH e logado (`claude auth login`).
   Sem ele a CYD só não mostra os limites.
 - **Desinstalar**: além dos arquivos da seção 8 (com `claude_cyd.png` e a pasta

@@ -27,6 +27,7 @@
 #include "screens/ask.h"
 #include "screens/stats_panel.h"
 #include "screens/deck.h"
+#include "screens/subs.h"
 #include "screens/usage.h"
 #include "screens/connect.h"
 #include "net/wifi_setup.h"
@@ -91,6 +92,11 @@ static bool statsOpen = false;
 static bool deckOpen = true;       // agents page (Stream Deck style): the start screen
 static bool deckShown = false;     // false: the deck repaints in full on its next pass
 static int deckPage = 0;
+static bool subsOpen = false;      // a tile's Subagentes (its project = the focus)
+static bool subsShown = false;     // false: it repaints in full on its next pass
+static bool runsOpen = false;      // a session's / subagent's Execuções, over Subagentes
+static bool runsShown = false;
+static String runsKey;             // which tile (screens::subsKey)
 static bool usageOpen = false;     // plan usage gauges ("Métricas" on the deck)
 static bool usageShown = false;    // false: it repaints in full on its next pass
 static bool usageFromDeck = false; // back goes to the deck (else a project's home)
@@ -160,6 +166,22 @@ static const char *stateName(uint32_t now) {
 static void setFocus(const String &name) {
   net::hub.state().focus = name;
   seedStats();
+}
+
+// tell the bridge which project's subagents to send ("" = none: it stops)
+static void sendView(const String &proj) {
+  JsonDocument d;
+  d["t"] = "view";
+  d["p"] = proj;
+  char j[96];
+  serializeJson(d, j, sizeof(j));
+  net::hub.broadcast(j);
+}
+
+static void closeSubs() {
+  if (subsOpen || runsOpen)
+    sendView("");
+  subsOpen = subsShown = runsOpen = runsShown = false;
 }
 
 // ---- connection setup (screens/connect.h): WiFi from the phone (or the USB
@@ -431,7 +453,7 @@ static void pollBattery(uint32_t now) {
   battery::setOnUsb(net::hub.state().links.indexOf("USB") >= 0);
   battery::tick(now, screenOn, effectiveBright());
   if (screenOn && !settingsOpen && !statsOpen && !askOpen && !deckOpen &&
-      !usageOpen && !connOpen)
+      !usageOpen && !connOpen && !subsOpen && !runsOpen)
     renderBatteryIfChanged(); // home/needs-you top bar owns the glyph cell
   static uint32_t lastLowSave = 0;
   if (!battery::onCable() && battery::percent() <= 3 &&
@@ -565,6 +587,7 @@ void loop() {
     if (needsYou && !connOpen && (deckOpen || usageOpen || s.focus.length())) {
       // Claude needs you: to that project's home, where the alert is
       deckOpen = deckShown = usageOpen = false;
+      closeSubs();
       setFocus(s.project);
       lastInteraction = now;
     }
@@ -591,6 +614,7 @@ void loop() {
     askShownAt = now;
     // the deck / usage page come back after it
     settingsOpen = statsOpen = deckShown = usageShown = connShown = false;
+    subsShown = runsShown = false;
     if (!screenOn)
       wakeScreen();
     lastInteraction = now;
@@ -718,7 +742,7 @@ void loop() {
   //      alone drifts back, a picked project's home stays until its sessions
   //      leave the list ----
   if (!deckOpen && !usageOpen && !connOpen && !settingsOpen && !statsOpen &&
-      !askOpen && !t &&
+      !askOpen && !subsOpen && !runsOpen && !t &&
       (s.focus.length() ? !net::focusProject()
                         : now - lastInteraction > SCREEN_OFF_MS)) {
     setFocus("");
@@ -839,7 +863,7 @@ void loop() {
   if (t && !longFired && now - pressStart > LONG_PRESS_MS) {
     longFired = true;
     settingsOpen = true;
-    deckShown = usageShown = false; // repainted in full when Settings closes
+    deckShown = usageShown = subsShown = runsShown = false; // in full when Settings closes
     lastInteraction = now;
     wasTouched = t;
     renderSettings();
@@ -890,17 +914,11 @@ void loop() {
     }
     if (tap)
       lastInteraction = now;
-    if (picked >= 0) {
+    if (picked >= 0) { // its sessions and subagents (the bridge sends them)
       setFocus(s.proj[picked].name);
-      // the PC brings that project's session to the front in the Claude app
-      JsonDocument d;
-      d["t"] = "open";
-      d["p"] = s.proj[picked].name;
-      char j[96];
-      serializeJson(d, j, sizeof(j));
-      net::hub.broadcast(j);
+      sendView(s.proj[picked].name);
       deckOpen = deckShown = false;
-      forceRedraw = true; // home repaints itself below on the next pass
+      subsOpen = true; // painted in full on the next pass
     } else if (closeDeck) {
       deckOpen = deckShown = usageShown = usageTrends = false;
       usageOpen = usageFromDeck = true; // painted in full on the next pass
@@ -915,6 +933,82 @@ void loop() {
     }
     if (deckOpen)
       animateDeck(deckPage, now); // working tiles: Clawd hops, the bar sweeps
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
+  // ---- Subagentes (a tile of the agents page) and, over it, Execuções (a
+  //      tile of Subagentes). The header or a rightward swipe goes back one
+  //      level; "Painel" opens the project's home, "Abrir no PC" its session
+  //      in the Claude app. A tile that ends goes back to Subagentes, a
+  //      project that leaves the list back to the agents page. ----
+  if (subsOpen || runsOpen) {
+    static uint32_t shownSeq = 0, painted = 0;
+    static bool shownLink = false;
+    bool released = !t && wasTouched && !longFired;
+    int dx = heldX - pressX, dy = heldY - pressY;
+    bool back = (tap && ty < HEAD_H) ||
+                (released && dx >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
+                 now - pressStart < SWIPE_MAX_MS);
+    bool still = released && abs(dx) < 20 && abs(dy) < 20;
+    if (tap)
+      lastInteraction = now;
+    if (s.linkUp && !shownLink) // a new link: the bridge forgot what we show
+      sendView(s.focus);
+    shownLink = s.linkUp;
+    if (!net::focusProject()) { // the project left the list
+      closeSubs();
+      setFocus("");
+      deckOpen = true;
+    } else if (runsOpen) {
+      int idx = s.subsProj == s.focus ? subsFind(runsKey) : -1;
+      if (back || idx < 0) {
+        runsOpen = runsShown = false;
+        subsShown = false; // Subagentes, in full on the next pass
+      } else if (tap && inRect(runsOpenBtn, tx, ty)) {
+        JsonDocument d; // the PC brings that project's session to the front
+        d["t"] = "open";
+        d["p"] = s.focus;
+        char j[96];
+        serializeJson(d, j, sizeof(j));
+        net::hub.broadcast(j);
+      } else if (!runsShown) {
+        renderRuns(idx, true);
+        runsShown = true;
+        shownSeq = s.subsSeq;
+        painted = now;
+      } else if (s.subsSeq != shownSeq || now - painted >= 1000) { // the ages tick
+        renderRuns(idx, false);
+        shownSeq = s.subsSeq;
+        painted = now;
+      }
+      if (runsOpen)
+        animateRuns(idx, now);
+    } else {
+      int picked = still ? subsTileAt(pressX, pressY) : -1;
+      if (back) {
+        closeSubs();
+        setFocus("");
+        deckOpen = true; // painted in full on the next pass
+      } else if (tap && inRect(subsPanelBtn, tx, ty)) {
+        closeSubs(); // the project's home (the focus stays)
+        forceRedraw = true;
+      } else if (picked >= 0 && s.subsProj == s.focus) {
+        runsKey = subsKey(picked);
+        runsOpen = true;
+        runsShown = false;
+      } else if (!subsShown) {
+        renderSubs(s.focus, true);
+        subsShown = true;
+        shownSeq = s.subsSeq;
+      } else if (s.subsSeq != shownSeq) {
+        renderSubs(s.focus, false);
+        shownSeq = s.subsSeq;
+      }
+      if (subsOpen && !runsOpen && subsShown)
+        animateSubs(now);
+    }
     wasTouched = t;
     delay(5);
     return;

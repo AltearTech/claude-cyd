@@ -24,3 +24,8 @@
 #define C_NO 0xFB4D    // #FF6B6B deny / power off (outline + text)
 #define C_AMBER 0xFDA8 // #FFB547 needs you / a limit getting close
 #define C_OK 0x7ED1    // #7BD88F linked / done
+// one colour per agent (a project), never amber ("your turn") or red (error):
+// coral, blue, violet, lime, teal, pink (the hook's "pj" colour index)
+#define AGENT_COLORS 6
+static const uint16_t AGENT_COL[AGENT_COLORS] = {0xE3A8, 0x5D5F, 0xAC5F,
+                                                 0xB70B, 0x3697, 0xFBF6};
