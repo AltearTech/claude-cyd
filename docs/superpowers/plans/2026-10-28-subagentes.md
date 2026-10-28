@@ -86,24 +86,26 @@ Log real de uma sessão com dois subagentes em segundo plano, um com uma falha:
 
 ### Fase 1: hook e ponte (os dados)
 
-- [ ] Hook: em `buddy_queue.json`, guardar por sessão e por subagente as últimas
+- [x] Hook: em `buddy_queue.json`, guardar por sessão e por subagente as últimas
       5 execuções `[ferramenta, alvo, estado 0 rodando / 1 ok / 2 erro,
       início]`. O alvo vem de `_ask_detail` (comando, arquivo ou URL),
       cortado com `_screen_text`. Ligar `agent_id` ↔ descrição pelo
       `tool_use_id` do `Agent` (ver acima). `SubagentStop` encerra o subagente,
       e a sessão com subagente vivo conta como trabalhando. Manter a expiração de 30 min.
-- [ ] Hook: cor por projeto (índice 0..5) no fim de cada entrada `pj`, e o
+- [x] Hook: cor por projeto (índice 0..5) no fim de cada entrada `pj`, e o
       número da demanda por sessão (ordem de `s0`).
-- [ ] Hook: `POST /subs` para a ponte, só quando os dados mudarem (hash em
+- [x] Hook: `POST /subs` para a ponte, só quando os dados mudarem (hash em
       `buddy_queue.json`): `{"<projeto>": [[tipo "m"/"s", demanda, nome, ação,
       trabalhando, ações, idade s, [[ferramenta, alvo, estado, idade s], ...]],
       ...]}`.
-- [ ] Ponte: guarda o último `/subs`. A mensagem `view` da placa diz qual
+- [x] Ponte: guarda o último `/subs`. A mensagem `view` da placa diz qual
       projeto está aberto (`""` = nenhum). Quando a fatia ou a vista muda, ela
       envia o envelope `subs` `{"p", "t": [até 6 blocos], "n": total}`,
       cortando execuções dos últimos blocos até caber no `ENVELOPE_MAX`. Ao
       reconectar, reenvia junto com `last_event`.
-- [ ] Testes: vínculo e expiração no hook, cores estáveis e reaproveitadas,
+- [x] `buddy_queue.json` lido e gravado sob trava (`<arquivo>.lock`): os hooks
+      assíncronos rodam em paralelo, e sem a trava um subagente se perdia.
+- [x] Testes: vínculo e expiração no hook, cores estáveis e reaproveitadas,
       tamanho do envelope, `view` → `subs`, placa sem `view` não recebe nada.
 
 ### Fase 2: placa — cores e dados

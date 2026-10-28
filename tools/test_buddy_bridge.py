@@ -176,6 +176,46 @@ class TestAskHttp(unittest.TestCase):
         self.link.loop = self.loop
         self.link.connected = True
 
+    def _subs(self, n=1):
+        for _ in range(100):  # push_subs schedules on the loop thread
+            got = [json.loads(e) for e in self.link.worker.sent]
+            got = [e for e in got if e["k"] == "subs"]
+            if len(got) >= n:
+                break
+            time.sleep(0.02)
+        return got
+
+    def test_subagents_go_only_for_the_open_project(self):
+        tile = lambda kind, name, t0: [kind, 1, name, "x", 1, 0, 3, t0,
+                                       [["Bash", "ls", 1, t0]]]
+        now = time.time()
+        pj = {"a": {"c": 2, "t": [tile("m", "principal", now - 30), tile("s", "Plan", now - 5)]}}
+        self.assertEqual(self._req("POST", "/subs", {"pj": []})[0], 400)
+        self._connect()
+        self.assertEqual(self._req("POST", "/subs", {"pj": pj}), (200, {"ok": True}))
+        self.assertEqual(self._subs(), [])  # no screen open: nothing goes
+        self.link.on_message({"t": "view", "p": "a"})
+        env, = self._subs()
+        self.assertEqual(env["tok"], "t")
+        d = env["d"]
+        self.assertEqual((d["p"], d["c"], d["n"], len(d["t"])), ("a", 2, 2, 2))
+        self.assertTrue(29 <= d["t"][0][7] <= 40)  # starts became ages (+ the 2 s wait above)
+        self.assertEqual(d["t"][1][8][0][:3], ["Bash", "ls", 1])
+        self._req("POST", "/subs", {"pj": pj})  # the same again: not resent
+        self.assertEqual(len(self._subs(2)), 1)
+        self.link.on_message({"t": "view", "p": "gone"})  # a project that left
+        self.assertEqual(self._subs(2)[-1]["d"]["t"], [])
+
+    def test_subs_body_fits_the_envelope(self):
+        runs = [["Bash", "x" * 40, 1, 0]] * 5
+        pj = {"a": {"c": 0, "t": [["s", 1, "general", "y" * 40, 1, 0, 9, 0, list(runs)]
+                                  for _ in range(9)]}}
+        d = bb.subs_body(pj, "a", 10)
+        self.assertLessEqual(len(json.dumps(d, separators=(",", ":"))), bb.SUBS_MAX)
+        self.assertEqual((d["n"], len(d["t"])), (9, 6))
+        self.assertEqual(len(d["t"][0][8]), 5)  # the first tiles keep their runs
+        self.assertLess(len(d["t"][-1][8]), 5)  # the last ones gave theirs up
+
     def test_disconnected_ask_fails_and_releases_gate(self):
         self.assertEqual(self._req("POST", "/ask", {"tool": "A"})[0], 502)
         # not 409: a failed ask must not block the next one

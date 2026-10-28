@@ -31,6 +31,7 @@
 | `wifi` | `{"ssid","pass"}` ou `{"off":true}` | entra na rede (só aceito pelo USB) ou desliga o WiFi |
 | `orient` | `{"rot": 0..3}` | grava a orientação e reinicia (1 deitada, 0 em pé, 3 / 2 as mesmas de ponta-cabeça) |
 | `batt` | `{"batt": 0 \| 1}` | grava se a placa tem bateria (0: o topo mostra sempre `USB`) |
+| `subs` | `{"p","c","n","t"}` (abaixo) | os blocos da tela Subagentes do projeto aberto |
 
 ### `event`
 
@@ -43,8 +44,28 @@ subagente) e `pj` (lista de projetos, até 12):
 
 ```
 [nome, sessões, trabalhando, subagentes, atividade, tokens hoje, tokens das sessões,
- ações, turnos, clipe, esperando, idade em segundos]
+ ações, turnos, clipe, esperando, idade em segundos, cor]
 ```
+
+`cor` (0..5) é a cor do agente na paleta da placa. Ela fica com o projeto enquanto
+ele estiver na lista. Uma sessão cujos subagentes ainda trabalham chega com
+`running` 1 e `act` `juggling`, mesmo depois do `Stop` dela.
+
+### `subs`
+
+Só vai depois que a placa pede, com a mensagem `view`, e só quando muda. `p` é o
+projeto, `c` a cor, `n` quantos blocos ele tem e `t` até 6 blocos: cada sessão
+(demanda 1 = a mais antiga) seguida dos seus subagentes. O envelope é cortado para
+caber no `ENVELOPE_MAX`: primeiro saem as execuções dos últimos blocos, depois os
+blocos.
+
+```
+[tipo "m" sessão / "s" subagente, demanda, nome (tipo do subagente), atividade
+ (descrição), trabalhando, esperando, ações, idade s,
+ [[ferramenta, alvo, 0 rodando / 1 ok / 2 erro, idade s], ... até 5, a mais nova antes]]
+```
+
+`t` vazio = o projeto saiu da lista.
 
 ### `ask`
 
@@ -74,7 +95,8 @@ Na rede local o PC empurra as imagens (porta 8789) em vez disso.
 |---|---|
 | `info` | `name`, `ver`, `mac`, `rot`, `batt`, `ota` (1: aceita atualização pelo WiFi), `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
 | `decision` | `askId`, `decision` (`allow`/`deny`/`answer`), `pick` (bits das opções escolhidas) |
-| `open` | `p`: um quadrado foi tocado; o bridge abre a sessão daquele projeto no app do Claude |
+| `open` | `p`: *Abrir no PC* (antes, o toque num quadrado); o bridge abre a sessão daquele projeto no app do Claude |
+| `view` | `p`: o projeto que a tela Subagentes mostra (`""` = fechou). A ponte responde com `subs` e manda de novo a cada mudança; a cada nova conexão a placa pede de novo |
 
 ## Atualização pelo WiFi (TCP 8789)
 
@@ -103,6 +125,7 @@ Todas as chamadas levam o cabeçalho `X-Buddy-Token`.
 | `POST /wifi` | `{"ssid","pass"}` ou `{"off":true}` | estado do WiFi da placa depois de tentar (`409` fora do USB) |
 | `POST /orient` | `{"rot": 0..3}` | `200`, `400` ou `502` |
 | `POST /battery` | `{"batt": 0 \| 1}` | `200`, `400` ou `502` |
+| `POST /subs` | `{"pj": {projeto: {"c", "t"}}, "at"}` (do hook; idades como horários absolutos) | `200` ou `400` |
 | `POST /quit` | `{}` | o bridge sai (o companion ou o próximo hook sobe outro) |
 
 CLI: `python buddy_bridge.py status | wifi "<rede>" "<senha>" | wifi --off | stop`.

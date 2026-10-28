@@ -5,6 +5,7 @@ Run: cd tools && python -m unittest test_buddy_hook -v"""
 import asyncio
 import io
 import json
+import sys
 import os
 import shutil
 import socket
@@ -249,17 +250,84 @@ class TestHookToBridge(_TmpDir):
             d = json.loads(self.link.slot.take())["d"]
             self.assertEqual(d.get("act"), act, tool)
 
-    def test_subagent_events_leave_the_state_alone(self):
+    def _subs_sent(self, n):
+        for _ in range(100):  # push_subs schedules the send on the worker loop
+            subs = [e for e in self.link.worker.sent if e["k"] == "subs"]
+            if len(subs) >= n:
+                return subs[n - 1]["d"]
+            time.sleep(0.02)
+        self.fail("no subs envelope #%d" % n)
+
+    def test_subagents_flow_as_claude_code_sends_it(self):
+        # the shapes logged from a real session (docs/superpowers/plans/...-subagentes.md)
         self._cfg(debug_hooks=True)
+        self._connect()
+        proj = bh._project({"cwd": self.dir})
+        base = {"session_id": "s1", "cwd": self.dir}
+        ev = lambda **kw: self._run(dict(base, **kw)) or json.loads(self.link.slot.take())["d"]
         with mock.patch.object(bh, "DEBUG_LOG", self.path("debug.jsonl")):
-            for evt in ("SubagentStart", "SubagentStop"):
-                self._run({"hook_event_name": evt, "agent_id": "a1", "agent_type": "Explore"})
-            self.assertIsNone(self.link.slot.take())  # no "running: 0" flicker
+            ev(hook_event_name="UserPromptSubmit")
+            self.link.on_message({"t": "view", "p": proj})
+            ev(hook_event_name="PreToolUse", tool_name="Agent", tool_use_id="tu1",
+               tool_input={"description": "achar hooks", "subagent_type": "Explore"})
+            ev(hook_event_name="SubagentStart", agent_id="A1", agent_type="Explore")
+            ev(hook_event_name="PostToolUse", tool_name="Agent", tool_use_id="tu1",
+               tool_response={"status": "async_launched", "isAsync": True, "agentId": "A1"})
+            d = ev(hook_event_name="Stop")  # the session's turn ends, its subagent works on
+            self.assertEqual((d["running"], d["waiting"], d["act"]), (1, False, "juggling"))
+            ev(hook_event_name="PreToolUse", tool_name="Bash", tool_use_id="b1",
+               agent_id="A1", agent_type="Explore", tool_input={"command": "pytest -q"})
+            ev(hook_event_name="PostToolUseFailure", tool_name="Bash", tool_use_id="b1",
+               agent_id="A1", agent_type="Explore", error="Exit code 1")
+            sent = [e["d"] for e in self.link.worker.sent if e["k"] == "subs"]
+            tiles = self._subs_sent(len(sent))["t"]
+            self.assertEqual([t[:5] for t in tiles], [["m", 1, "principal", "delegando", 1],
+                                                     ["s", 1, "Explore", "achar hooks", 1]])
+            self.assertEqual([r[:3] for r in tiles[1][8]], [["Bash", "pytest -q", 2]])
+            self.assertEqual(tiles[1][6], 1)  # tool calls
+            self.assertEqual(tiles[0][8][0][:3], ["Agent", "achar hooks", 1])
+            d = ev(hook_event_name="SubagentStop", agent_id="A1", agent_type="Explore")
+            self.assertEqual((d["running"], d["waiting"]), (0, True))  # now it's your turn
+            self.assertEqual(len(self._subs_sent(len(sent) + 1)["t"]), 1)
             with open(bh.DEBUG_LOG, encoding="utf-8") as f:
-                self.assertEqual([json.loads(x)["in"]["agent_id"] for x in f], ["a1", "a1"])
+                self.assertEqual(len(f.readlines()), 8)
         self._run({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash"})
         d = json.loads(self.link.slot.take())["d"]
         self.assertEqual((d["running"], d["fx"]), (1, "error"))
+
+    def test_foreground_subagent_ends_with_its_call(self):
+        self._cfg()
+        base = {"session_id": "s1", "cwd": self.dir}
+        for e in ({"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_use_id": "t",
+                   "tool_input": {"description": "x", "subagent_type": "Plan"}},
+                  {"hook_event_name": "SubagentStart", "agent_id": "A", "agent_type": "Plan"},
+                  {"hook_event_name": "PostToolUse", "tool_name": "Agent", "tool_use_id": "t",
+                   "tool_response": {"status": "completed", "agentId": "A"}}):
+            self._run(dict(base, **e))
+        with open(bh.Q_STATE, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["agents"], {})
+
+    def test_parallel_hooks_lose_no_subagent(self):
+        # Claude Code runs async hooks at once; each rewrites Q_STATE
+        import subprocess
+        code = ("import sys; sys.path.insert(0, %r); import buddy_hook as bh; bh.Q_STATE = %r; "
+                "i = sys.argv[1]; bh._run_queue({'session_id': 's1', 'cwd': '/x/p', "
+                "'tool_name': 'Agent', 'tool_use_id': 't' + i, 'tool_input': "
+                "{'description': 'd' + i}}, 'PreToolUse', 'juggling', 1, False)"
+                % (os.path.dirname(os.path.abspath(bh.__file__)), bh.Q_STATE))
+        ps = [subprocess.Popen([sys.executable, "-c", code, str(i)]) for i in range(12)]
+        for p in ps:
+            p.wait()
+        with open(bh.Q_STATE, encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["agents"]), 12)
+
+    def test_project_colors_stay_and_free_up(self):
+        col = bh._colors({}, ["a", "b", "c"])
+        self.assertEqual(col, {"a": 0, "b": 1, "c": 2})
+        col = bh._colors(col, ["c", "d"])  # b left: d takes the lowest free one
+        self.assertEqual(col, {"c": 2, "d": 0})
+        many = bh._colors({}, list("abcdefgh"))
+        self.assertEqual(sorted(many.values()), [0, 0, 1, 1, 2, 3, 4, 5])
 
     def test_event_reaches_bridge_with_token_and_budget(self):
         self._cfg(budget=123)

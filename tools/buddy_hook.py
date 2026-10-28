@@ -13,6 +13,7 @@ Per event it sends: current activity, project name, and today's usage rollup
 Config: ~/.claude/buddy.json  ->  {"token": "....", "port": 8787 (optional)}
 Fail-open: any bridge/device error is swallowed (never blocks the session).
 """
+import hashlib
 import json
 import os
 import socket
@@ -187,12 +188,143 @@ ACT_PT = {"typing": "editando", "building": "executando", "reading": "lendo",
           "thinking": "pensando", "sweeping": "compactando"}
 
 
+RUNS_KEPT = 5      # tool calls kept per session / subagent (the Execuções screen)
+AGENT_COLORS = 6  # the device's agent palette (ui/theme.h AGENT_COL)
+
+
+def _run_target(data):
+    """What a tool call works on, for an Execuções line: the command, file or
+    URL, else the Agent call's description."""
+    ti = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    return _screen_text(_ask_detail(ti) or ti.get("description") or "", 40)
+
+
+def _add_run(ent, data, evt, now):
+    """A tool event into an entity's newest-first run list: PreToolUse starts a
+    line (0 = running), PostToolUse / PostToolUseFailure settle it (1 ok, 2 error)."""
+    tuid = str(data.get("tool_use_id") or "")
+    runs = ent.setdefault("r", [])
+    if evt == "PreToolUse":
+        tool = str(data.get("tool_name", ""))
+        tool = tool.split("__")[-1] if tool.startswith("mcp__") else tool
+        runs.insert(0, [_screen_text(tool, 12), _run_target(data), 0, round(now, 1), tuid])
+        del runs[RUNS_KEPT:]
+        ent["n"] = int(ent.get("n", 0)) + 1
+        return
+    tr = data.get("tool_response")
+    bad = evt == "PostToolUseFailure" or (
+        isinstance(tr, dict) and bool(tr.get("is_error") or tr.get("error")))
+    for r in runs:
+        if r[4] == tuid:
+            r[2] = 2 if bad else 1
+
+
+def _subagent_event(agents, data, evt, sid, now):
+    """Keeps `agents` (agent_id -> its subagent) in step with one event. A
+    subagent's own tool calls carry agent_id; its parent's Agent call gives its
+    description: PreToolUse parks it under "tu:<tool_use_id>", PostToolUse
+    carries tool_response.agentId (at launch for a background agent, at the end
+    for a foreground one). SubagentStop ends it."""
+    aid = str(data.get("agent_id") or "")
+    atype = str(data.get("agent_type") or "")
+    tool = str(data.get("tool_name", ""))
+    tuid = str(data.get("tool_use_id") or "")
+
+    def ent(key, ty=""):
+        e = agents.setdefault(key, {"sid": sid, "d": "", "ty": ty, "s0": round(now, 1),
+                                    "n": 0, "r": []})
+        e["t"] = now
+        e["ty"] = e.get("ty") or ty
+        return e
+    if evt == "SubagentStart":
+        if atype:  # Claude Code's internal agents (prompt suggestions) have none
+            ent(aid, atype)
+    elif evt == "SubagentStop":
+        agents.pop(aid, None)
+    elif aid:  # a subagent's own tool call
+        if evt in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            _add_run(ent(aid, atype), data, evt, now)
+    elif tool in ("Agent", "Task") and tuid:
+        if evt == "PreToolUse":
+            ti = data.get("tool_input") or {}
+            e = ent("tu:" + tuid, str(ti.get("subagent_type") or "subagente"))
+            e["d"] = _screen_text(ti.get("description") or "", 40)
+        else:
+            parked = agents.pop("tu:" + tuid, None)
+            tr = data.get("tool_response") if isinstance(data.get("tool_response"), dict) else {}
+            got = str(tr.get("agentId") or "")
+            if evt == "PostToolUse" and got and (tr.get("isAsync")
+                                                 or tr.get("status") == "async_launched"):
+                e = ent(got, (parked or {}).get("ty", ""))  # it runs on: keep it
+                e["d"] = e.get("d") or (parked or {}).get("d", "")
+                e["s0"] = min(e.get("s0", now), (parked or {}).get("s0", now))
+            elif got:
+                agents.pop(got, None)  # a foreground one: done
+
+
+def _session_state(prev, data, evt, running, waiting, act):
+    """The session's own state after this event. A subagent's tool call or a
+    SubagentStart/Stop isn't the session's turn: it keeps what it had."""
+    if data.get("agent_id") or evt in ("SubagentStart", "SubagentStop"):
+        return (bool(prev.get("run")), bool(prev.get("w")), prev.get("k", ""),
+                prev.get("a") or "ocioso")
+    label = (ACT_PT.get(act) or "trabalhando") if running else (
+        "sua vez" if waiting else "ocioso")
+    return bool(running), bool(waiting), act if running else "", label
+
+
+def _colors(st_col, names):
+    """Project -> palette index, stable while the project stays listed; a new
+    one takes the lowest index nobody listed holds (shared past six)."""
+    col = {k: v for k, v in (st_col or {}).items() if k in names and isinstance(v, int)}
+    for n in names:
+        if n not in col:
+            used = list(col.values())
+            col[n] = min(range(AGENT_COLORS), key=lambda i: (used.count(i), i))
+    return col
+
+
+class _Locked:
+    """An exclusive lock on <path>.lock while Q_STATE is read and rewritten:
+    Claude Code runs async hooks in parallel (a subagent's launch, its start
+    and its first tool call land together), and a lost write loses a subagent."""
+
+    def __init__(self, path):
+        self.path = path + ".lock"
+
+    def __enter__(self):
+        self.f = open(self.path, "a+b")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)  # retries ~10 s
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        except OSError:
+            pass  # no lock: carry on as before rather than drop the event
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()  # releases the lock
+
+
 def _run_queue(data, evt, act, running, waiting, per=None):
-    """The device's run-queue panel: every live session (most recent first)
-    with what it's doing, and under it the subagents it is running. Shared by
-    all sessions' hooks through Q_STATE. Returns up to 6 lines "<kind>|<text>"
-    (s = session at work, i = idle session, a = subagent; home shows 3, or a
-    picked project's own) and the projects page list (`per`: _today_stats)."""
+    with _Locked(Q_STATE):
+        return _run_queue_locked(data, evt, act, running, waiting, per)
+
+
+def _run_queue_locked(data, evt, act, running, waiting, per=None):
+    """The device's run-queue panel, projects page and subagents screens,
+    shared by all sessions' hooks through Q_STATE. Returns a dict: "q" up to 6
+    lines "<kind>|<text>" (s = session at work, i = idle session, a =
+    subagent), "pj" the projects page (`per`: _today_stats), "subs" every
+    project's sessions and subagents with their latest tool calls (for the
+    bridge, POST /subs), "sh" a signature of "subs" (it changes only with the
+    content) and this session's state as the device should see it: "running",
+    "waiting", "act" (a session whose subagents still work isn't done, even
+    after its Stop)."""
     now = time.time()
     try:
         with open(Q_STATE, "r", encoding="utf-8") as f:
@@ -204,41 +336,77 @@ def _run_queue(data, evt, act, running, waiting, per=None):
     agents = {k: v for k, v in (st.get("agents") or {}).items()
               if isinstance(v, dict) and now - v.get("t", 0) < QUEUE_AGENT_S}
     sid = str(data.get("session_id") or "")[:12]
-    tool = str(data.get("tool_name", ""))
     if evt == "SessionEnd":
         sessions.pop(sid, None)
         agents = {k: v for k, v in agents.items() if v.get("sid") != sid}
     else:
-        # short enough for a 111 px tile on the device (11 letters of VT323)
-        label = (ACT_PT.get(act) or "trabalhando") if running else (
-            "sua vez" if waiting else "ocioso")
-        s0 = (sessions.get(sid) or {}).get("s0", now)  # first seen (the "Tempo" cell)
+        prev = sessions.get(sid) or {}
+        run, w, k, label = _session_state(prev, data, evt, running, waiting, act)
         # "id" (whole): the bridge opens this session in Claude Desktop on a tap
-        sessions[sid] = {"p": _project(data), "a": label, "run": bool(running),
-                         "k": act if running else "", "w": bool(waiting),
-                         "t": now, "s0": s0, "id": str(data.get("session_id") or "")}
-        if tool in ("Agent", "Task") and evt in ("PreToolUse", "PostToolUse",
-                                                 "PostToolUseFailure"):
-            key = str(data.get("tool_use_id") or "")
-            if evt == "PreToolUse" and key:
-                ti = data.get("tool_input") or {}
-                desc = ti.get("description") or ti.get("subagent_type") or "subagente"
-                agents[key] = {"sid": sid, "d": str(desc), "t": now}
-            else:
-                agents.pop(key, None)
-    try:
-        with open(Q_STATE, "w", encoding="utf-8") as f:
-            json.dump({"sessions": sessions, "agents": agents}, f)
-    except Exception:
-        pass
+        cur = dict(prev, p=_project(data), a=label, run=run, k=k, w=w, t=now,
+                   s0=prev.get("s0", round(now, 1)), id=str(data.get("session_id") or ""))
+        if not data.get("agent_id") and evt in ("PreToolUse", "PostToolUse",
+                                                "PostToolUseFailure"):
+            _add_run(cur, data, evt, now)
+        sessions[sid] = cur
+        _subagent_event(agents, data, evt, sid, now)
+    live = {a.get("sid") for a in agents.values()}
+
+    def eff(k, s):  # what the device shows of a session
+        if k in live and not s.get("run"):
+            return True, False, "juggling", ACT_PT["juggling"]
+        return bool(s.get("run")), bool(s.get("w")), s.get("k", ""), s.get("a", "")
+
     lines = []
     recent = sorted(sessions.items(), key=lambda kv: -kv[1].get("t", 0))
-    for k, s in recent:
+    shown = {k: dict(s, run=e[0], w=e[1], k=e[2], a=e[3])
+             for k, s in recent for e in [eff(k, s)]}
+    for k, _ in recent:
+        s = shown[k]
         kind = "s" if s.get("run") else "i"
         lines.append("%s|%s" % (kind, _screen_text("%s · %s" % (s.get("p"), s.get("a")), 40)))
-        lines += ["a|" + _screen_text(a.get("d"), 40)
+        lines += ["a|" + _screen_text(a.get("d") or a.get("ty"), 40)
                   for a in agents.values() if a.get("sid") == k]
-    return lines[:6], _projects(recent, agents, per or {}, now)
+    pj = _projects([(k, shown[k]) for k, _ in recent], agents, per or {}, now)
+    col = _colors(st.get("col"), [p[0] for p in pj])
+    for p in pj:
+        p.append(col[p[0]])
+    subs = _subs(shown, agents, col)
+    sh = hashlib.md5(json.dumps(subs, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    out = {"q": lines[:6], "pj": pj, "subs": subs, "sh": sh, "new": sh != st.get("sh")}
+    try:
+        with open(Q_STATE, "w", encoding="utf-8") as f:
+            json.dump({"sessions": sessions, "agents": agents, "col": col, "sh": sh}, f)
+    except Exception:
+        pass
+    me = eff(sid, sessions[sid]) if sid in sessions else (bool(running), bool(waiting), act, "")
+    out.update(running=int(me[0]), waiting=me[1], act=me[2])
+    return out
+
+
+def _subs(shown, agents, col):
+    """Every listed project's tiles for the subagents screen, its sessions
+    (demand 1 = the oldest) each followed by its subagents:
+    {project: {"c": color, "t": [[kind m/s, demand, name, activity, working,
+    waiting, tool calls, start, [[tool, target, 0 run / 1 ok / 2 error, start],
+    ...]], ...]}} -- start times absolute: the bridge turns them into ages."""
+    out = {}
+    for name, c in col.items():
+        mine = sorted(((k, s) for k, s in shown.items() if (s.get("p") or "?") == name),
+                      key=lambda kv: kv[1].get("s0", 0))
+        tiles = []
+        for d, (k, s) in enumerate(mine, 1):
+            runs = lambda e: [r[:4] for r in e.get("r") or []]
+            tiles.append(["m", d, "principal", s.get("a", ""), int(bool(s.get("run"))),
+                          int(bool(s.get("w")) and not s.get("run")), int(s.get("n", 0)),
+                          s.get("s0", 0), runs(s)])
+            for a in sorted((a for a in agents.values() if a.get("sid") == k),
+                            key=lambda a: a.get("s0", 0)):
+                tiles.append(["s", d, _screen_text(a.get("ty") or "subagente", 16),
+                              _screen_text(a.get("d") or "", 40), 1, 0, int(a.get("n", 0)),
+                              a.get("s0", 0), runs(a)])
+        out[name] = {"c": c, "t": tiles}
+    return out
 
 
 def _projects(recent, agents, per, now):
@@ -246,9 +414,10 @@ def _projects(recent, agents, per, now):
     a tile opens: sessions consolidated per project, the ones waiting for you
     first, then the busiest (Claude Code's Agent View order) ->
     [[name, sessions, working, subagents, activity, tokens today, tokens
-    (session lifetimes), tools, turns, activity clip, waiting, age s]]
-    (at most 12: two pages of six tiles). `recent` is newest-first; `per` maps
-    a session id[:12] to its [tokens today, lifetime tokens, tools, turns]."""
+    (session lifetimes), tools, turns, activity clip, waiting, age s, color]]
+    (at most 12: two pages of six tiles; the caller appends the color). `recent`
+    is newest-first; `per` maps a session id[:12] to its [tokens today,
+    lifetime tokens, tools, turns]."""
     by = {}
     for k, s in recent:
         p = by.setdefault(s.get("p") or "?", {"n": 0, "run": 0, "ag": 0, "a": "", "k": "",
@@ -659,8 +828,6 @@ def main():
     evt = data.get("hook_event_name", "")
     if _cfg_value("debug_hooks") is True:
         _debug_log(data)
-    if evt in ("SubagentStart", "SubagentStop"):
-        return 0  # registered for the subagents screen; not a session state
     try:
         host, tok, spawn, bud = _cfg()
     except Exception:
@@ -767,14 +934,23 @@ def main():
                        date=time.strftime("%Y-%m-%d", time.localtime()))
         if bud:
             payload["budget"] = bud
+        subs = None
+        try:
+            rq = _run_queue(data, evt, act, running, waiting, per)
+            payload["q"], payload["pj"] = rq["q"], rq["pj"]
+            # a session whose subagents still work isn't done (nor idle)
+            payload["running"], payload["waiting"], act = rq["running"], rq["waiting"], rq["act"]
+            if rq["new"]:
+                subs = {"pj": rq["subs"], "at": round(time.time(), 1)}
+        except Exception:
+            # the queue panel / projects page just keep their last lists; a
+            # subagent event alone would say "idle" for a working session
+            if evt in ("SubagentStart", "SubagentStop"):
+                return 0
         if act:
             payload["act"] = act
         if fx:
             payload["fx"] = fx
-        try:
-            payload["q"], payload["pj"] = _run_queue(data, evt, act, running, waiting, per)
-        except Exception:
-            pass  # the queue panel / projects page just keep their last lists
         # keep the envelope inside the device's 1536 B (USB/WiFi lines): shed the
         # queue's extra lines first, then the last projects, then the rest.
         while len(json.dumps(payload)) > PAYLOAD_MAX:
@@ -786,6 +962,8 @@ def main():
             else:
                 break
         _post_event(host, tok, payload, spawn)
+        if subs is not None:  # the subagents screens' data, kept by the bridge
+            _http("POST", host, "/subs", tok, json.dumps(subs).encode("utf-8"))
     except Exception:
         pass
     return 0

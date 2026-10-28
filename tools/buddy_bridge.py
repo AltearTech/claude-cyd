@@ -76,6 +76,33 @@ QUEUE_STATE = os.path.join(CLAUDE_DIR, "buddy_queue.json")    # hooks' live sess
 LOCAL_SESSION = re.compile(r"^local_[A-Za-z0-9-]{1,64}$")    # Claude Desktop's rule
 
 
+SUBS_MAX = 1400   # a "subs" envelope's JSON: inside the device's ENVELOPE_MAX (1536)
+SUBS_TILES = 6    # the tiles its subagents screen holds
+
+
+def subs_body(pj, view, now):
+    """The slice of the hook's subagents data (POST /subs, see buddy_hook._subs)
+    for the project the device has open: {"p", "c" color, "n" tiles in all,
+    "t": up to SUBS_TILES tiles}, start times turned into ages (s), cut to
+    SUBS_MAX -- the last tiles' oldest runs first, then whole tiles. A project
+    no longer listed gives no tiles (the device goes back)."""
+    e = (pj or {}).get(view)
+    e = e if isinstance(e, dict) else {}
+    src = [t for t in e.get("t") or [] if isinstance(t, list) and len(t) >= 9]
+    age = lambda t0: max(0, int(now - t0)) if isinstance(t0, (int, float)) else 0
+    tiles = [t[:7] + [age(t[7]), [[r[0], r[1], r[2], age(r[3])] for r in t[8]
+                                   if isinstance(r, list) and len(r) >= 4]]
+             for t in src[:SUBS_TILES]]
+    body = {"p": view, "c": e.get("c", 0), "n": len(src), "t": tiles}
+    while tiles and len(json.dumps(body, separators=(",", ":"))) > SUBS_MAX:
+        with_runs = [t for t in tiles if t[8]]
+        if with_runs:
+            with_runs[-1][8].pop()
+        else:
+            tiles.pop()
+    return body
+
+
 def make_envelope(kind, token, body):
     """Host->device message: {"k","tok","d"} as compact UTF-8 JSON bytes.
     The device validates "tok" and dispatches on "k"."""
@@ -353,9 +380,29 @@ class Link:
         # CYD just powered on shows the projects at once, not at the next hook
         self.last_event = None
         self.last_usage = None
+        # the subagents screens: every project's tiles (the hook's POST /subs),
+        # the one the device has open ("" = none: it asks with a "view"
+        # message) and what was last sent for it
+        self.subs, self.subs_tok, self.view, self.subs_sig = {}, "", "", None
+        self.subs_lock = threading.Lock()
 
     def touch(self):
         self.last_request = time.monotonic()
+
+    def push_subs(self):
+        """Sends the open project's slice when it changed (any thread; never
+        waits on the link)."""
+        with self.subs_lock:
+            if not self.view:
+                return
+            sig = json.dumps([self.view, self.subs.get(self.view)], sort_keys=True)
+            if sig == self.subs_sig:
+                return
+            self.subs_sig = sig
+            env = make_envelope("subs", self.subs_tok or self.token,
+                                subs_body(self.subs, self.view, time.time()))
+        if self.connected and self.loop and self.worker:
+            asyncio.run_coroutine_threadsafe(self.worker.send_ask(env), self.loop)
 
     def on_message(self, obj):
         """A device->host message from any transport."""
@@ -365,7 +412,11 @@ class Link:
                 self.info = obj
                 self.info_seq += 1
                 self.info_cv.notify_all()
-        elif obj.get("t") == "open":  # a project's tile was tapped
+        elif obj.get("t") == "view":  # the subagents screen opened / closed
+            with self.subs_lock:
+                self.view, self.subs_sig = str(obj.get("p") or "")[:64], None
+            self.push_subs()
+        elif obj.get("t") == "open":  # "Abrir no PC" (older firmware: a tile tap)
             if self.cfg.get("open_sessions", True) is not False:
                 threading.Thread(target=open_project, args=(str(obj.get("p", "")),),
                                  daemon=True).start()
@@ -1049,6 +1100,8 @@ class Worker:
                 continue
             self.transport = t
             link.transport, link.connected = t.name, True
+            with link.subs_lock:  # a board that's just linked asks again if it shows one
+                link.view, link.subs_sig = "", None
             try:
                 for env in (link.last_event, link.last_usage):  # catch it up
                     if env is not None:
@@ -1133,6 +1186,16 @@ class Handler(BaseHTTPRequestHandler):
             self.link.last_event = env
             self.link.slot.put(env)
             self._send(202, {"ok": True})
+        elif self.path == "/subs":
+            # the hook's subagents data; only the open project goes to the device
+            pj = body.get("pj") if isinstance(body, dict) else None
+            if not isinstance(pj, dict):
+                self._send(400, {"ok": False, "error": "pj must be an object"})
+                return
+            with self.link.subs_lock:
+                self.link.subs, self.link.subs_tok = pj, tok
+            self.link.push_subs()
+            self._send(200, {"ok": True})
         elif self.path == "/ask":
             # Synchronous-ish: the hook is blocking on this, so confirm the
             # write actually landed (or fail fast so the hook fails open).
