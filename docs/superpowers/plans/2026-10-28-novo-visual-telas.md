@@ -111,17 +111,22 @@ Arquivos: `src/ui/theme.h`, `src/ui/widgets.h/.cpp`, `src/screens/layout.h/.cpp`
 
 ### Fase 3: Agentes, Projeto e Tendências (maior risco)
 
-- [ ] **Agentes** (`src/screens/deck.cpp`): borda do tile pela cor do estado
-      (laranja trabalhando, âmbar sua vez, cinza ocioso), selo no canto, barra
-      de atividade de 8 segmentos no lugar da animação atual; manter o desenho
-      em faixas de sprite e `animateDeck`.
-- [ ] **Projeto** (`home.cpp`): selo de estado no topo, verbo grande ao lado do
-      GIF, linha de sessões / subagentes, "ritmo" em 5 quadrados, cartões HOJE
-      (tokens + 7 dias) e AÇÕES / TURNOS / TEMPO; o odômetro continua.
-- [ ] **Tendências**: 14 barras com o dia embaixo, hoje em laranja, rodapé
-      7 DIAS / MÉDIA / HOJE; indicador de página (2 quadrados).
-- [ ] Medir memória livre (`heap`/`maxa` no info) antes e depois: não pode cair
-      a ponto de o sprite de faixa falhar.
+- [x] **Agentes** (`src/screens/deck.cpp`): borda do tile pela cor do estado
+      (laranja trabalhando, âmbar sua vez, cinza ocioso), estado em âmbar /
+      laranja, barra de atividade de 8 segmentos no pé (três segmentos
+      correndo enquanto trabalha, âmbar esperando você); Clawd continua
+      pulando no `animateDeck`, desenho em faixas de sprite mantido. Sem selo
+      no canto: não cabe ao lado do Clawd e dos subagentes num tile de 100 px.
+- [x] **Projeto** (`home.cpp`): só as barras de 7 dias mudaram (hoje laranja,
+      os outros dias cinza). Selo, verbo grande e "ritmo" ficam de fora: o GIF
+      do Clawd ocupa a coluna da esquerda e o rótulo de estado já está em cima
+      dele; mexer nisso pede mudar a região do personagem (`render::REG_*`).
+- [x] **Tendências** (`usage.cpp`, `renderTrends`): página nova entre o
+      projeto e o Uso (projeto -> deslizar à esquerda -> Tendências -> de novo
+      -> Uso; o topo ou deslizar à direita volta). 14 barras com a letra do
+      dia, hoje em laranja, 7 dias / Média / Hoje. Sem indicador de página.
+- [x] Memória livre igual antes e depois (152,6 KB; maior bloco 98 KB); flash
+      85,1% (um `sscanf` custava 28 KB: trocado por `atoi`).
 
 ### Fase 4: demais telas
 

@@ -64,20 +64,36 @@ static String fitName(const String &s, int maxW) {
 
 // the "!" bubble of an agent waiting for you; drawn or erased (blinking)
 static void drawBubble(TFT_eSPI &c, int x, int y, bool on) {
-  c.fillRoundRect(x, y, 14, 14, 3, on ? C_TEXT : C_CARD);
+  c.fillRoundRect(x, y, 14, 14, 3, on ? C_AMBER : C_CARD);
   if (on)
-    ui::gtextC(c, "!", x + 7, ui::capMid(&Silk16, y + 7), &Silk16, C_BG, C_TEXT,
+    ui::gtextC(c, "!", x + 7, ui::capMid(&Silk16, y + 7), &Silk16, C_BG, C_AMBER,
                C_BASELINE);
 }
 
-// One tile into its sprite: a rim in orange while the agent is live, Clawd
-// (orange / grey), its subagents as small Clawds beside him, the project name
-// and what it is doing. The sprite may hold only a band of the tile, starting
-// at tile row `oy` (drawing outside it is clipped).
+// The activity bar along a tile's foot (tile coords x, y): three orange
+// segments sweeping along while it works (frame f), all amber while it waits
+// for you, dark when idle.
+static const int BAR_Y = 65, BAR_H = 4, BAR_SEGS = 8;
+static void drawActBar(TFT_eSPI &c, int x, int y, const net::Project &p, uint32_t f) {
+  int w = TILE_W - 16, gap = 2;
+  for (int i = 0; i < BAR_SEGS; i++) {
+    bool lit = (i - (int)(f % BAR_SEGS) + BAR_SEGS) % BAR_SEGS < 3;
+    uint16_t col = p.working ? (lit ? C_CORAL : C_TRACK) : p.waiting ? C_AMBER : C_TRACK;
+    int sx = x + i * (w + gap) / BAR_SEGS, ex = x + (i + 1) * (w + gap) / BAR_SEGS - gap;
+    c.fillRect(sx, y, ex - sx, BAR_H, col);
+  }
+}
+
+// One tile into its sprite: a rim in orange while the agent works, amber while
+// it waits for you, Clawd (orange / grey), its subagents as small Clawds
+// beside him, the project name, what it is doing and the activity bar. The
+// sprite may hold only a band of the tile, starting at tile row `oy` (drawing
+// outside it is clipped).
 static void drawTile(TFT_eSprite &c, const net::Project &p, int oy) {
   bool on = live(p);
   c.fillSprite(C_BG);
-  ui::drawPanel(c, 0, -oy, TILE_W, TILE_H, 8, C_CARD, on ? C_CORAL : C_EDGE);
+  ui::drawPanel(c, 0, -oy, TILE_W, TILE_H, 8, C_CARD,
+                p.working ? C_CORAL : p.waiting ? C_AMBER : C_EDGE);
   int mx = mascotX(p);
   ui::drawMascot(c, mx, MASCOT_Y - oy, S, on ? C_CORAL : C_IDLE);
   for (int a = 0; a < p.agents && a < 2; a++) // up to two small subagents
@@ -91,15 +107,16 @@ static void drawTile(TFT_eSprite &c, const net::Project &p, int oy) {
   if (p.waiting && !p.working)
     drawBubble(c, mx + 40, 3 - oy, true);
   int tw = TILE_W - 2; // between the rims: 9 / 11 letters of VT25 (12 of VT20)
-  // two lines by baseline: name capitals 33..46, then the activity (VT25
-  // capitals 54..67 in a 113 px tile, VT20 56..66 in a 100 px one so
-  // "trabalhando" fits; descenders end inside the 74 px tile)
-  ui::gtextC(c, fitName(p.name, tw).c_str(), TILE_W / 2, 46 - oy, &VT25,
+  // two lines by baseline: name capitals 30..44, then the activity (VT25
+  // capitals 46..60 in a 113 px tile, VT20 48..59 in a 100 px one so
+  // "trabalhando" fits; descenders end above the bar at 65)
+  ui::gtextC(c, fitName(p.name, tw).c_str(), TILE_W / 2, 44 - oy, &VT25,
              on ? C_TEXT : C_NAME_IDLE, C_CARD, C_BASELINE);
-  uint16_t col = p.working ? C_CORAL : (p.waiting ? C_TEXT : C_MUTED);
+  uint16_t col = p.working ? C_CORAL : (p.waiting ? C_AMBER : C_MUTED);
   bool narrow = TILE_W < 110;
-  ui::gtextClampC(c, p.act.c_str(), TILE_W / 2, (narrow ? 66 : 67) - oy,
+  ui::gtextClampC(c, p.act.c_str(), TILE_W / 2, (narrow ? 59 : 60) - oy,
                   narrow ? &VT20 : &VT25, col, C_CARD, C_BASELINE, tw);
+  drawActBar(c, 8, BAR_Y - oy, p, 0);
 }
 
 static void drawBottomBar(TFT_eSPI &t, bool hasNext) {
@@ -243,10 +260,11 @@ void animateDeck(int page, uint32_t now) {
     const net::Project &p = s.proj[k];
     tileXY(i, x, y);
     int mx = mascotX(p);
-    if (p.working) { // Clawd hops in place
+    if (p.working) { // Clawd hops in place, the bar sweeps
       box.fillSprite(C_CARD);
       ui::drawMascot(box, 4, MASCOT_Y - 2 + BOB[f % 4], S, C_CORAL);
       box.pushSprite(x + mx - 4, y + 2);
+      drawActBar(t, x + 8, y + BAR_Y, p, f); // each segment painted once: no flicker
     } else if (p.waiting && f % 4 == 0) { // the "!" blinks about once a second
       drawBubble(t, x + mx + 40, y + 3, (f / 4) % 2 == 0);
     }

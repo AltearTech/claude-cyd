@@ -92,6 +92,7 @@ static int deckPage = 0;
 static bool usageOpen = false;     // plan usage gauges ("Métricas" on the deck)
 static bool usageShown = false;    // false: it repaints in full on its next pass
 static bool usageFromDeck = false; // back goes to the deck (else a project's home)
+static bool usageTrends = false;   // showing Tendências, the page before the gauges
 static bool askOpen = false;       // on-device "Allow this tool?" / question prompt
 static uint32_t askShownAt = 0;    // for the auto-dismiss timeout
 static bool connOpen = false;      // connection setup: WiFi QR
@@ -892,7 +893,7 @@ void loop() {
       deckOpen = deckShown = false;
       forceRedraw = true; // home repaints itself below on the next pass
     } else if (closeDeck) {
-      deckOpen = deckShown = usageShown = false;
+      deckOpen = deckShown = usageShown = usageTrends = false;
       usageOpen = usageFromDeck = true; // painted in full on the next pass
     } else if (turn) {
       deckPage = (deckPage + 1) % pages;
@@ -915,11 +916,13 @@ void loop() {
   //      numbers, and every 30 s for the countdowns. ----
   if (usageOpen) {
     static uint32_t shownSeq = 0, painted = 0;
-    bool back = tap && inRect(usageBackBtn, tx, ty);
+    bool back = tap && inRect(usageBackBtn, tx, ty), next = false;
     if (!t && wasTouched) {
       int dx = heldX - pressX, dy = heldY - pressY;
-      back |= dx >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
-              now - pressStart < SWIPE_MAX_MS;
+      bool swipe = abs(dx) >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
+                   now - pressStart < SWIPE_MAX_MS;
+      back |= swipe && dx > 0;
+      next = swipe && dx < 0 && usageTrends; // Tendências -> the gauges
     }
     if (tap)
       lastInteraction = now;
@@ -929,6 +932,12 @@ void loop() {
         deckOpen = true; // deckShown is false: repainted in full
       else
         forceRedraw = true;
+    } else if (next) {
+      usageTrends = usageShown = false; // the gauges, in full on the next pass
+    } else if (usageTrends) {
+      if (!usageShown)
+        renderTrends();
+      usageShown = true;
     } else if (!usageShown || s.usageSeq != shownSeq || now - painted > 30000) {
       renderUsage(!usageShown);
       usageShown = true;
@@ -941,8 +950,8 @@ void loop() {
   }
 
   // ---- release gestures on the home screen: a mostly-horizontal swipe goes
-  //      back to the agents page (finger right) or on to the plan usage page
-  //      (finger left); a still tap on Clawd is a pet ----
+  //      back to the agents page (finger right) or on to Tendências, then the
+  //      plan usage page (finger left); a still tap on Clawd is a pet ----
   if (!t && wasTouched && !longFired && pressOnHome) {
     int dx = heldX - pressX, dy = heldY - pressY;
     if (abs(dx) >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
@@ -951,8 +960,8 @@ void loop() {
         setFocus("");
         deckOpen = true; // painted in full on the next pass
         deckPage = 0;
-      } else {
-        usageOpen = true;
+      } else { // Tendências first, then (another left swipe) the gauges
+        usageOpen = usageTrends = true;
         usageShown = usageFromDeck = false;
       }
       tapCount = 0; // the swipe's touch-down shouldn't count toward dizzy

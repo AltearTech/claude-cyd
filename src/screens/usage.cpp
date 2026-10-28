@@ -1,5 +1,6 @@
 #include "usage.h"
 #include "layout.h"
+#include "app/history.h"
 #include "net/hub.h"
 #include "ui/text.h"
 #include "ui/theme.h"
@@ -129,6 +130,86 @@ void renderUsage(bool full) {
   }
   for (int i = 0; i < 3; i++)
     drawGauge(t, i, G[i], meter(i));
+}
+
+// ---- Tendências ----
+// "YYYY-MM-DD" -> its weekday's letter (D S T Q Q S S, Sunday first), by
+// Sakamoto's method; "" for a malformed date.
+static const char *dayLetter(const char *d) {
+  static const char *const L[7] = {"D", "S", "T", "Q", "Q", "S", "S"};
+  static const int T[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+  if (strlen(d) < 10 || d[4] != '-' || d[7] != '-')
+    return "";
+  // atoi, not sscanf: scanf would cost ~28 KB of flash for this one parse
+  int y = atoi(d), m = atoi(d + 5), day = atoi(d + 8);
+  if (m < 1 || m > 12)
+    return "";
+  if (m < 3)
+    y--;
+  return L[(y + y / 4 - y / 100 + y / 400 + T[m - 1] + day) % 7];
+}
+
+void renderTrends() {
+  TFT_eSPI &t = ui::tft();
+  int W = t.width(), H = t.height();
+  bool land = ui::landscape();
+  usageBackBtn = {0, 0, W, HEAD_H}; // the header goes back
+  t.fillScreen(C_BG);
+  drawHeader("< Tendências", "14 dias");
+  int cx = 4, cy = 34, cw = W - 8, ch = H - cy - 4;
+  ui::drawPanel(t, cx, cy, cw, ch, 8, C_CARD, C_EDGE);
+  // the last 14 records, oldest left; shortcut: a slot per day the PC
+  // reported, so days the device slept through leave no gap
+  int n;
+  const app::DayStat *days = app::historyDays(n);
+  int show = n < 14 ? n : 14;
+  const app::DayStat *win = days + (n - show);
+  long mx = 1, week = 0;
+  int weekN = 0;
+  for (int i = 0; i < show; i++) {
+    mx = max(mx, win[i].tokens);
+    if (i >= show - 7) {
+      week += win[i].tokens;
+      weekN++;
+    }
+  }
+  int bx = cx + 10, bw = cw - 20, gap = 4;
+  int barTop = cy + 12, barH = land ? 102 : 146, base = barTop + barH;
+  for (int slot = 0; slot < 14; slot++) {
+    int i = slot - (14 - show); // the newest record lands in the last slot
+    int sx = bx + slot * (bw + gap) / 14, ex = bx + (slot + 1) * (bw + gap) / 14 - gap;
+    long v = i >= 0 ? win[i].tokens : 0;
+    int h = (int)((long long)v * barH / mx);
+    if (v > 0 && h < 2)
+      h = 2; // a used day never vanishes
+    bool today = i == show - 1;
+    if (h > 0)
+      t.fillRect(sx, base - h, ex - sx, h, today ? C_CORAL : C_IDLE);
+    if (i >= 0)
+      ui::gtext(dayLetter(win[i].date), (sx + ex) / 2, ui::capMid(&VT18, base + 12), &VT18,
+                today ? C_CORAL : C_MUTED, C_CARD, C_BASELINE);
+  }
+  t.drawFastHLine(bx, base, bw, C_EDGE);
+  char v[3][12];
+  ui::fmtTok(week, v[0], sizeof(v[0]));
+  ui::fmtTok(weekN ? week / weekN : 0, v[1], sizeof(v[1]));
+  ui::fmtTok(show ? win[show - 1].tokens : 0, v[2], sizeof(v[2]));
+  static const char *const K[3] = {"7 dias", "Média", "Hoje"};
+  int top = base + 26;
+  t.drawFastHLine(bx, top - 4, bw, C_LINE);
+  for (int k = 0; k < 3; k++) {
+    uint16_t col = k == 2 ? C_CORAL : C_TEXT;
+    if (land) { // three columns: label over value
+      int x = bx + k * bw / 3;
+      ui::gtext(K[k], x, ui::capMid(&Silk16, top + 10), &Silk16, C_MUTED, C_CARD,
+                L_BASELINE);
+      ui::gtext(v[k], x, ui::capMid(&VT25, top + 32), &VT25, col, C_CARD, L_BASELINE);
+    } else { // three rows: label left, value right
+      int y = top + 12 + k * 26;
+      ui::gtext(K[k], bx, ui::capMid(&Silk16, y), &Silk16, C_MUTED, C_CARD, L_BASELINE);
+      ui::gtext(v[k], bx + bw, ui::capMid(&VT25, y), &VT25, col, C_CARD, R_BASELINE);
+    }
+  }
 }
 
 } // namespace screens

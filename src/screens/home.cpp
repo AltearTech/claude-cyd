@@ -206,7 +206,7 @@ static void drawValues(bool force) {
 
 // The last 7 days of tokens (the per-day ring is for all projects), today in
 // the right-most slot, each bar scaled to the busiest day; a day with no
-// record is a stub in the track colour.
+// record is a stub in the track colour. Swipe left for 14 (renderTrends).
 template <class Canvas> static void plotBars(Canvas &c, int ox, int oy) {
   int n;
   const DayStat *days = historyDays(n);
@@ -222,8 +222,8 @@ template <class Canvas> static void plotBars(Canvas &c, int ox, int oy) {
     int h = i >= 0 ? (int)((long long)win[i].tokens * g.bars.h / mx) : 0;
     if (i >= 0 && win[i].tokens > 0 && h < 2)
       h = 2; // a used day never vanishes
-    if (h > 0)
-      c.fillRect(x, oy + g.bars.h - h, g.barW, h, C_CORAL);
+    if (h > 0) // today orange, the days before it grey
+      c.fillRect(x, oy + g.bars.h - h, g.barW, h, i == show - 1 ? C_CORAL : C_IDLE);
     else
       c.fillRect(x, oy + g.bars.h - 2, g.barW, 2, C_TRACK);
   }
