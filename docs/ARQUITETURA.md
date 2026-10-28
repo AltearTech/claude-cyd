@@ -72,9 +72,15 @@ por PWM, LED RGB, sensor de luz (LDR) e o botão BOOT (GPIO 0) como tecla extra.
 |---|---|---|---|
 | nvs | 0x9000 | 20 KB | configuração (abaixo) |
 | otadata | 0xE000 | 8 KB | qual dos dois firmwares liga |
-| app0 | 0x10000 | 1,3 MB | firmware (o cabo grava sempre aqui) |
-| app1 | 0x160000 | 1,3 MB | firmware (a atualização pelo WiFi alterna entre os dois) |
-| littlefs | 0x2B0000 | 1,3 MB | animações do Clawd (`data/clawd`) |
+| app0 | 0x10000 | 1,44 MB | firmware (o cabo grava sempre aqui) |
+| app1 | 0x180000 | 1,44 MB | firmware (a atualização pelo WiFi ou pela internet alterna entre os dois) |
+| littlefs | 0x2F0000 | 1,06 MB | animações do Clawd (`data/clawd`, ~1 MB; o firmware só lê) |
+
+Na 1.5.0 os dois firmwares cresceram de 1,31 para 1,44 MB (o TLS do link remoto) e o
+personagem encolheu de 1,31 para 1,06 MB. Como o personagem muda de lugar, a primeira
+atualização para a 1.5.0 também precisa do cabo; a placa informa a tabela que tem (`pt`,
+MD5 da tabela) e o PC só atualiza pelo WiFi ou pela internet quando ela bate com a das
+imagens.
 
 Até a 1.2.0 havia um único firmware de 2,6 MB. A primeira atualização para a 1.3.0 precisa
 do cabo: ela grava a tabela nova e um `otadata` em branco (a placa liga pelo app0) e mantém

@@ -2,6 +2,7 @@
 #include "hub.h"
 #include "stream.h"
 #include "hal/storage.h"
+#include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
 
 namespace net {
@@ -29,6 +30,12 @@ public:
   void bye() override { lastSeen_ = 0; }
 
   void configure(const char *url); // persist ("" = off) and reconnect
+  // an "update" envelope from the server: {"parts": [{"p": "fs"|"app",
+  // "f": file, "n": size, "md5": hex}, ...]}. Done on the next loop pass:
+  // the link closes, each part the board lacks comes over HTTPS from
+  // /fw/<file> (token header), then restartReq.
+  void requestUpdate(JsonVariant d);
+  void setOtaProgress(void (*fn)(const char *what, int pct)) { progress_ = fn; }
 
 private:
   enum Phase : uint8_t { IDLE, DIALING, DIALED, FAILED, ONLINE };
@@ -39,6 +46,8 @@ private:
   void readFrames();
   void drop(uint32_t now); // close and schedule the next attempt
   void setRemote(const char *st);
+  void runUpdate(uint32_t now);
+  bool fetchPart(bool fs, const char *file, size_t size, const char *md5);
 
   hal::Storage &store_;
   WiFiClientSecure tls_;
@@ -50,6 +59,10 @@ private:
   volatile Phase phase_ = IDLE;
   uint32_t nextTry_ = 0, backoff_ = 2000, lastRx_ = 0, lastSeen_ = 0;
   char err_[24] = ""; // why the last dial failed ("rerr" in the info)
+  struct Part { bool fs; char file[16]; size_t size; char md5[33]; };
+  Part parts_[2];
+  int nParts_ = 0; // > 0: an update waits for the next loop pass
+  void (*progress_)(const char *what, int pct) = [](const char *, int) {};
   uint8_t rx_[ENVELOPE_MAX + 16];
   size_t rxN_ = 0;
 };

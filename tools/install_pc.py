@@ -229,13 +229,14 @@ def bridge_unit(py, bridge):
 
 
 def tunnel_config(host, home):
-    """cloudflared's config.yml: only /device (the boards' WebSocket) reaches
-    the bridge; everything else on the host answers 404."""
+    """cloudflared's config.yml: only /device (the boards' WebSocket) and
+    /fw/ (their updates, token-gated) reach the bridge; everything else on
+    the host answers 404."""
     return ("tunnel: claude-cyd\n"
             "credentials-file: %s/.cloudflared/<ID-DO-TUNEL>.json\n"
             "ingress:\n"
             "  - hostname: %s\n"
-            "    path: ^/device$\n"
+            "    path: ^/(device|fw/.+)$\n"
             "    service: http://127.0.0.1:8790\n"
             "  - service: http_status:404\n" % (home, host))
 

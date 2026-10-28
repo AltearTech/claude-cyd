@@ -56,7 +56,7 @@ class TestInstallPc(unittest.TestCase):
 
     def test_tunnel_publishes_only_the_boards_path(self):
         c = ip.tunnel_config("cyd.example.com", "/home/u")
-        self.assertIn("  - hostname: cyd.example.com\n    path: ^/device$\n"
+        self.assertIn("  - hostname: cyd.example.com\n    path: ^/(device|fw/.+)$\n"
                       "    service: http://127.0.0.1:8790\n", c)
         self.assertTrue(c.rstrip().endswith("service: http_status:404"))  # the rest: 404
         self.assertIn("credentials-file: /home/u/.cloudflared/", c)

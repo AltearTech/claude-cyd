@@ -1,5 +1,6 @@
 #include "remote_link.h"
 #include "remote_ca.h"
+#include "ota.h"
 #include <WiFi.h>
 #include <esp_random.h>
 #include <mbedtls/base64.h>
@@ -278,12 +279,102 @@ void RemoteTransport::loop(uint32_t now) {
     return;
   }
   // ONLINE
+  if (nParts_) {
+    runUpdate(now);
+    return;
+  }
   if (!c_->connected() || now - lastRx_ > REMOTE_SILENT_MS) {
     drop(now);
     return;
   }
   readFrames();
   setRemote(up(now) ? "up" : "linked"); // linked: TLS + token in, no hello yet
+}
+
+void RemoteTransport::requestUpdate(JsonVariant d) {
+  nParts_ = 0;
+  for (JsonVariant p : d["parts"].as<JsonArray>()) {
+    const char *f = p["f"] | "", *md5 = p["md5"] | "";
+    size_t n = p["n"] | 0;
+    bool fs = !strcmp(p["p"] | "", "fs");
+    // only our two images, by name: the file names travel into a URL
+    if (nParts_ >= 2 || !n || strlen(md5) != 32 ||
+        (strcmp(f, "firmware.bin") && strcmp(f, "littlefs.bin")))
+      continue;
+    Part &q = parts_[nParts_++];
+    q.fs = fs;
+    strlcpy(q.file, f, sizeof(q.file));
+    q.size = n;
+    strlcpy(q.md5, md5, sizeof(q.md5));
+  }
+}
+
+// one image over HTTPS from the server (the WebSocket is closed: one TLS
+// session at a time fits the heap), written as it arrives
+bool RemoteTransport::fetchPart(bool fs, const char *file, size_t size, const char *md5) {
+  if (!c_->connect(host_, port_))
+    return false;
+  char req[256];
+  int n = snprintf(req, sizeof(req),
+                   "GET /fw/%s HTTP/1.1\r\nHost: %s\r\nX-Buddy-Token: %s\r\n"
+                   "Connection: close\r\n\r\n",
+                   file, host_, hub.state().token.c_str());
+  bool ok = n > 0 && n < (int)sizeof(req) && c_->write((const uint8_t *)req, n) == (size_t)n;
+  // the status line and the headers; the body must be exactly `size` bytes
+  char line[96];
+  size_t ln = 0, length = 0;
+  bool status = false, first = true, body = false;
+  for (uint32_t t0 = millis(); ok && !body && millis() - t0 < DIAL_TIMEOUT_S * 1000UL;) {
+    if (!c_->available()) {
+      if (!c_->connected())
+        break;
+      delay(5);
+      continue;
+    }
+    char ch = (char)c_->read();
+    if (ch != '\n') {
+      if (ch != '\r' && ln < sizeof(line) - 1)
+        line[ln++] = ch;
+      continue;
+    }
+    line[ln] = 0;
+    if (first)
+      status = strstr(line, " 200") != nullptr;
+    else if (!strncasecmp(line, "Content-Length:", 15))
+      length = strtoul(line + 15, nullptr, 10);
+    else if (!ln)
+      body = true;
+    first = false;
+    ln = 0;
+  }
+  ok = ok && body && status && length == size && ota::writePart(*c_, fs, size, md5, progress_);
+  c_->stop();
+  return ok;
+}
+
+void RemoteTransport::runUpdate(uint32_t now) {
+  int n = nParts_;
+  nParts_ = 0;
+  if (c_)
+    c_->stop(); // the WebSocket goes: the download needs its TLS memory
+  phase_ = IDLE;
+  rxN_ = 0;
+  lastSeen_ = 0;
+  bool wrote = false, failed = false;
+  for (int i = 0; i < n && !failed; i++) {
+    const Part &p = parts_[i];
+    if (ota::holds(p.fs, p.size, p.md5))
+      continue; // e.g. the character pack didn't change
+    if (fetchPart(p.fs, p.file, p.size, p.md5))
+      wrote = true;
+    else
+      failed = true; // the old image stays; the server offers it again later
+  }
+  progress_(nullptr, -1);
+  Serial.printf("[remote] update: %s\n", failed ? "failed" : wrote ? "written" : "nothing new");
+  if (wrote && !failed)
+    hub.state().restartReq = true;
+  nextTry_ = now; // back online right away (or after the restart)
 }
 
 bool RemoteTransport::up(uint32_t now) const {

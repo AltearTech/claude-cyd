@@ -59,6 +59,15 @@ subagente) e `pj` (lista de projetos, até 12):
 internet e começa a ligar; `{"off": true}` esquece. Aceito de qualquer link (o
 endereço não é segredo; o token protege). `ws://` só para teste na rede local.
 
+### `update` (só pelo link remoto)
+
+`{"ver": "1.5.0", "parts": [{"p": "fs"|"app", "f": "littlefs.bin"|"firmware.bin",
+"n": <bytes>, "md5": <32 hex>}, ...]}`. A ponte manda uma vez por placa e versão quando
+uma placa remota é mais antiga que as imagens do servidor **e** tem a mesma tabela de
+partições (`pt`). A placa fecha o WebSocket, baixa cada parte que não tem de
+`GET https://<host>/fw/<f>` (cabeçalho `X-Buddy-Token`), grava conferindo o MD5 e reinicia.
+Na rede local o PC empurra as imagens (porta 8789) em vez disso.
+
 ## Placa → PC
 
 | `t` | Campos |

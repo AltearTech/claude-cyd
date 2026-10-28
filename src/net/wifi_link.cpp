@@ -225,7 +225,7 @@ bool WifiTransport::up(uint32_t now) const {
 }
 
 void WifiTransport::send(const char *json) {
-  char line[256];
+  char line[336]; // the info message is the longest (hub.cpp)
   int n = snprintf(line, sizeof(line), LINK_LINE_PREFIX "%s\n", json);
   if (n <= 0 || n >= (int)sizeof(line))
     return;

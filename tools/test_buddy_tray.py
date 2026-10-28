@@ -117,9 +117,10 @@ class TestTrayHelpers(unittest.TestCase):
         import buddy_setup as bs
         self.assertEqual(bt.board_info((200, {"connected": False, "device": {"ver": "1"}})), {})
         dev = {"mac": "20:9b:a9:93:c5:54", "ver": "1.3.0", "rot": 0, "batt": 0, "ota": 1,
-               "wifi": "up", "ip": "192.168.1.57", "heap": 167936}
+               "wifi": "up", "ip": "192.168.1.57", "heap": 167936, "pt": "abcd1234"}
         self.assertEqual(bt.board_info((200, {"connected": True, "device": dev})), dev)
-        with mock.patch.object(bs, "bundled_version", return_value="1.4.0"):
+        with mock.patch.object(bs, "bundled_version", return_value="1.4.0"), \
+                mock.patch.object(bs, "bundled_layout", return_value="abcd1234"):
             facts = dict(bt.board_facts(dev))
             old = dict(bt.board_facts({"wifi": "off"}))
             none = dict(bt.board_facts({}))
@@ -143,9 +144,17 @@ class TestTrayHelpers(unittest.TestCase):
         self.assertEqual(bt.initials({"displayName": "ana maria souza"}), "AM")
         self.assertEqual(bt.claude_account(os.path.join(self.dir, "none.json")), {})
         self.assertIn("claude auth login", bt.account_text({})[1])
-        self.assertEqual(bt.wifi_target({"ota": 1, "wifi": "up", "ip": "10.0.0.5"}), "10.0.0.5")
-        self.assertIsNone(bt.wifi_target({"ota": 0, "wifi": "up", "ip": "10.0.0.5"}))
-        self.assertIsNone(bt.wifi_target({"ota": 1, "wifi": "off"}))
+        from unittest import mock
+        import buddy_setup as bs
+        with mock.patch.object(bs, "bundled_layout", return_value="abcd1234"):
+            up = {"ota": 1, "wifi": "up", "ip": "10.0.0.5", "pt": "abcd1234"}
+            self.assertEqual(bt.wifi_target(up), "10.0.0.5")
+            self.assertIsNone(bt.wifi_target(dict(up, ota=0)))
+            self.assertIsNone(bt.wifi_target(dict(up, wifi="off")))
+            self.assertIsNone(bt.wifi_target(dict(up, pt="00000000")))  # another table: cable
+            no_pt = dict(up)
+            del no_pt["pt"]
+            self.assertIsNone(bt.wifi_target(no_pt))  # older firmware: cable once
 
     def test_bridge_call_without_a_bridge_is_none(self):
         with open(self.cfg, "w", encoding="utf-8") as f:

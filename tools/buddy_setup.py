@@ -36,7 +36,7 @@ REGIONS = (("bootloader.bin", 0x1000, "carregador"),
            (NVS, 0x9000, "token"),
            (OTADATA, 0xE000, "início"),  # blank: boot app0 (a WiFi update may have moved it)
            ("firmware.bin", 0x10000, "firmware"),
-           ("littlefs.bin", 0x2B0000, "personagem"))
+           ("littlefs.bin", 0x2F0000, "personagem"))  # 0x2B0000 before 1.5.0 (partitions.csv)
 # an update keeps the NVS (token, WiFi, stats): the rest, each only if changed
 # (the partition table moved to two app slots in 1.3.0)
 UPDATE_REGIONS = REGIONS[1:2] + REGIONS[3:]
@@ -106,6 +106,19 @@ def bundled_version():
             v = json.load(f).get("version")
         return v if isinstance(v, str) and v else None
     except Exception:
+        return None
+
+
+def bundled_layout():
+    """The partition table this PC's images expect: the first 8 hex digits of
+    the MD5 of partitions.bin, as a 1.5.0+ board reports its own ("pt" in its
+    info). A board on another table updates over the cable only (the
+    character pack moves), never over WiFi or the internet. None if unknown."""
+    import hashlib
+    try:
+        with open(os.path.join(FW_DIR, "partitions.bin"), "rb") as f:
+            return hashlib.md5(f.read()).hexdigest()[:8]
+    except OSError:
         return None
 
 

@@ -583,8 +583,10 @@ class FakeRemoteBoard:
     as a client must), sends {"t":"auth"}, then plays the firmware -- info for
     hello, a decision for ask -- over text frames."""
 
-    def __init__(self, port, token=FakeDevice.TOKEN, path="/device", decide="allow"):
+    def __init__(self, port, token=FakeDevice.TOKEN, path="/device", decide="allow",
+                 info=None):
         self.got, self.decide = [], decide
+        self.info = dict({"t": "info", "wifi": "up", "ip": "10.1.1.1"}, **(info or {}))
         self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.s.sendall(("GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
                         "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
@@ -630,7 +632,7 @@ class FakeRemoteBoard:
                     continue
                 self.got.append((env["k"], env.get("d", {})))
                 if env["k"] == "hello":
-                    self.send({"t": "info", "wifi": "up", "ip": "10.1.1.1"})
+                    self.send(self.info)
                 elif env["k"] == "ask":
                     self.send({"t": "decision", "askId": 1, "decision": self.decide})
         except (OSError, ValueError):
@@ -700,6 +702,65 @@ class TestRemoteTransport(unittest.TestCase):
     def test_only_the_device_path_upgrades(self):
         self._remote()
         self.assertEqual(self._board(path="/event").status, b"404")
+
+    def _fw_dir(self, ver="1.5.0"):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for name, data in (("partitions.bin", b"P" * 3072), ("firmware.bin", b"app!" * 10),
+                           ("littlefs.bin", b"fs" * 7)):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(data)
+        with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": ver}, f)
+        import hashlib
+        return d, hashlib.md5(b"P" * 3072).hexdigest()[:8]
+
+    def test_update_offered_only_to_an_older_board_on_the_same_table(self):
+        d, pt = self._fw_dir()
+        old = {"ver": "1.4.1", "pt": pt, "ota": 1}
+        up = bb.remote_update(old, d)
+        self.assertEqual(up["ver"], "1.5.0")
+        self.assertEqual([(p["p"], p["f"], p["n"]) for p in up["parts"]],
+                         [("fs", "littlefs.bin", 14), ("app", "firmware.bin", 40)])
+        import hashlib
+        self.assertEqual(up["parts"][1]["md5"], hashlib.md5(b"app!" * 10).hexdigest())
+        self.assertIsNone(bb.remote_update(dict(old, ver="1.5.0"), d))   # up to date
+        self.assertIsNone(bb.remote_update(dict(old, pt="00000000"), d))  # other table: cable
+        self.assertIsNone(bb.remote_update({"ver": "1.4.1", "ota": 1}, d))  # no pt: cable
+        self.assertIsNone(bb.remote_update(dict(old, ota=0), d))
+        self.assertIsNone(bb.remote_update(old, os.path.join(d, "nada")))
+
+    def _get(self, path, token=FakeDevice.TOKEN):
+        c = http.client.HTTPConnection("127.0.0.1", self.rport, timeout=5)
+        c.request("GET", path, headers={"X-Buddy-Token": token} if token else {})
+        r = c.getresponse()
+        out = (r.status, r.read())
+        c.close()
+        return out
+
+    def test_firmware_is_served_with_the_token_only(self):
+        d, _ = self._fw_dir()
+        with mock.patch.object(bb, "FW_DIR", d):
+            self._remote()
+            self.assertEqual(self._get("/fw/firmware.bin"), (200, b"app!" * 10))
+            self.assertEqual(self._get("/fw/firmware.bin", token="wrong")[0], 401)
+            self.assertEqual(self._get("/fw/firmware.bin", token=None)[0], 401)
+            self.assertEqual(self._get("/fw/manifest.json")[0], 404)
+            self.assertEqual(self._get("/fw/../buddy.json")[0], 404)
+
+    def test_an_older_remote_board_gets_the_update_once(self):
+        d, pt = self._fw_dir()
+        with mock.patch.object(bb, "FW_DIR", d):
+            link = self._remote()
+            board = self._board(info={"ver": "1.4.1", "pt": pt, "ota": 1, "mac": "aa"})
+            self._until(lambda: "update" in board.kinds())
+            self.assertEqual(dict(board.got)["update"]["ver"], "1.5.0")
+            board.close()  # it restarts into the update... or drops and comes back
+            again = self._board(info={"ver": "1.4.1", "pt": pt, "ota": 1, "mac": "aa"})
+            self._until(lambda: "hello" in again.kinds())
+            time.sleep(0.5)
+            self.assertNotIn("update", again.kinds())  # not offered twice in a row
+            self.assertTrue(link.connected)
 
     def test_a_board_that_comes_back_replaces_the_stale_socket(self):
         link = self._remote()

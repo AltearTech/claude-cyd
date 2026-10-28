@@ -1,11 +1,14 @@
-# Two app slots for updates over WiFi (net/ota.cpp) on 4MB flash. nvs and
-# littlefs keep their exact offsets so the token, touch + battery calibration,
-# stats ring and GIF pack all survive the move from the factory-only layout
-# (one cable update writes this table and a blank otadata: the board then
-# boots app0). 0x10000 + 2 x 0x150000 = 0x2B0000; + 0x150000 = 4MB exactly.
+# Two app slots for updates over WiFi / the internet (net/ota.cpp) on 4MB
+# flash. 1.5.0 grew them from 0x150000 to 0x170000 for TLS (the remote link)
+# and took it from littlefs (the ~1 MB character pack fits 0x110000; the
+# firmware never writes there). App slots sit on 64 KB boundaries. nvs keeps
+# its offset, so the token, WiFi networks and calibrations survive; the pack
+# moves, so this layout change goes over the cable once (buddy_setup writes
+# the table, a blank otadata and the pack at its new place).
+# 0x10000 + 2 x 0x170000 = 0x2F0000; + 0x110000 = 4MB exactly.
 # Name,     Type, SubType, Offset,   Size
 nvs,        data, nvs,     0x9000,   0x5000
 otadata,    data, ota,     0xE000,   0x2000
-app0,       app,  ota_0,   0x10000,  0x150000
-app1,       app,  ota_1,   0x160000, 0x150000
-littlefs,   data, spiffs,  0x2B0000, 0x150000
+app0,       app,  ota_0,   0x10000,  0x170000
+app1,       app,  ota_1,   0x180000, 0x170000
+littlefs,   data, spiffs,  0x2F0000, 0x110000

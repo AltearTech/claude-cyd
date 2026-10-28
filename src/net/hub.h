@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <ArduinoJson.h> // JsonVariant: the update hook
 
 namespace net {
 
@@ -163,6 +164,8 @@ public:
                     void (*off)());
   // the internet link's address ("remote" envelope: {"url"} or {"off"})
   void setRemoteHook(void (*set)(const char *url));
+  // an "update" envelope from the internet link (net/remote_link.h)
+  void setUpdateHook(void (*update)(JsonVariant d));
 };
 
 extern Hub hub;

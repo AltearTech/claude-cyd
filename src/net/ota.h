@@ -22,5 +22,12 @@ bool available(); // the partition table has a second app slot to write
 bool serve(WiFiClient &c, const String &token,
            void (*progress)(const char *what, int pct));
 
+// The pieces the internet link (remote_link.cpp) uses for the same job: is
+// that part already on the board (md5 of its first `size` bytes), and write
+// `size` bytes read from `c` into it, checked against `md5`.
+bool holds(bool fs, size_t size, const char *md5);
+bool writePart(Client &c, bool fs, size_t size, const char *md5,
+               void (*progress)(const char *what, int pct));
+
 } // namespace ota
 } // namespace net

@@ -1,4 +1,6 @@
 #include "hub.h"
+#include <MD5Builder.h>
+#include <esp_flash.h>
 #include "ota.h"    // "ota" in the info: this board takes updates over WiFi
 #include "stream.h" // ENVELOPE_MAX
 #include "version.h"
@@ -33,6 +35,7 @@ static QueueHandle_t g_q = nullptr;
 static Transport *g_tr[SRC_COUNT] = {};
 static void (*g_wifiSet)(const char *, const char *) = nullptr;
 static void (*g_remoteSet)(const char *) = nullptr;
+static void (*g_updateSet)(JsonVariant) = nullptr;
 static void (*g_wifiOff)() = nullptr;
 
 bool submit(const char *data, size_t len, Src src) {
@@ -215,13 +218,30 @@ void Hub::add(Transport *t) {
 }
 
 void Hub::setRemoteHook(void (*set)(const char *)) { g_remoteSet = set; }
+void Hub::setUpdateHook(void (*update)(JsonVariant)) { g_updateSet = update; }
 
 void Hub::setWifiHooks(void (*set)(const char *, const char *), void (*off)()) {
   g_wifiSet = set;
   g_wifiOff = off;
 }
 
+// the partition table this board holds: the first 8 hex digits of the MD5
+// of its 0xC00 bytes at 0x8000, as the PC computes it from partitions.bin --
+// an update moving the character pack (another table) needs the cable
+static char g_pt[9] = "";
+static void readLayout() {
+  static uint8_t tab[0xC00];
+  if (esp_flash_read(nullptr, tab, 0x8000, sizeof(tab)) != ESP_OK)
+    return;
+  MD5Builder md5;
+  md5.begin();
+  md5.add(tab, sizeof(tab));
+  md5.calculate();
+  strlcpy(g_pt, md5.toString().c_str(), sizeof(g_pt));
+}
+
 void Hub::begin() {
+  readLayout();
   if (!g_q)
     g_q = xQueueCreate(Q_DEPTH, sizeof(Msg));
   for (Transport *t : g_tr)
@@ -250,15 +270,15 @@ void Hub::sendInfo(Transport *to) {
            (unsigned)(m >> 8 & 0xFF), (unsigned)(m >> 16 & 0xFF),
            (unsigned)(m >> 24 & 0xFF), (unsigned)(m >> 32 & 0xFF),
            (unsigned)(m >> 40 & 0xFF));
-  char j[248]; // the WiFi link frames a line in 256 B with its 7 B prefix
+  char j[320]; // the WiFi link frames a line in 336 B with its 7 B prefix
   snprintf(j, sizeof(j),
            "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
            "\"rot\":%u,\"batt\":%u,\"ota\":%u,\"links\":\"%s\",\"wifi\":\"%s\","
-           "\"ip\":\"%s\",\"rem\":\"%s\",\"rerr\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
+           "\"ip\":\"%s\",\"rem\":\"%s\",\"rerr\":\"%s\",\"pt\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
            FW_VERSION, mac, (unsigned)g_state.rot, (unsigned)g_state.batt,
            (unsigned)ota::available(), g_state.links.c_str(),
            g_state.wifi.c_str(), g_state.ip.c_str(), g_state.remote.c_str(),
-           g_state.remoteErr.c_str(), (unsigned)ESP.getFreeHeap(),
+           g_state.remoteErr.c_str(), g_pt, (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
   g_state.loopMax = 0;
   if (to)
@@ -313,6 +333,11 @@ void Hub::loop() {
       if (g_remoteSet)
         g_remoteSet((env["d"]["off"] | false) ? "" : (const char *)(env["d"]["url"] | ""));
       sendInfo(nullptr);
+    } else if (!strcmp(kind, "update")) {
+      // the server's newer images, to fetch over HTTPS: only from the
+      // internet link (on the LAN the PC pushes them, net/ota.h)
+      if (m.src == SRC_REMOTE && g_updateSet)
+        g_updateSet(env["d"]);
     } else if (!strcmp(kind, "orient")) {
       // {"rot": 0 | 1} from any link: main.cpp saves it, answers and restarts
       int r = env["d"]["rot"] | -1;

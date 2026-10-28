@@ -497,6 +497,8 @@ void setup() {
   net::hub.add(&wifiLink);
   net::hub.add(&remoteLink);
   net::hub.setRemoteHook([](const char *url) { remoteLink.configure(url); });
+  net::hub.setUpdateHook([](JsonVariant d) { remoteLink.requestUpdate(d); });
+  remoteLink.setOtaProgress(otaProgress);
   net::hub.setWifiHooks(
       [](const char *ssid, const char *pass) { wifiLink.configure(ssid, pass); },
       [] { wifiLink.off(); });

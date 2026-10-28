@@ -59,6 +59,9 @@ REMOTE_PATH = "/device"
 REMOTE_AUTH_S = 5     # a board dialing in must send its token this fast
 WS_MAX = 16384        # the biggest WebSocket frame taken from a board
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455
+FW_PATH = "/fw/"      # remote boards download updates here (token header)
+FW_FILES = {"firmware.bin": "app", "littlefs.bin": "fs"}  # -> the "update" part
+FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buddy_firmware")
 BOARD_SETTINGS = {"/orient": ("orient", "rot"), "/battery": ("batt", "batt")}  # POST path -> envelope kind, 0/1 key
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
@@ -333,6 +336,7 @@ class Link:
         self.connected = False
         self.transport = ""  # "USB" / "WiFi" / "Remoto" while connected
         self.remote = None   # RemoteHub while "remote" is a transport
+        self.offered = set()  # (mac, version) updates already offered remotely
         self.info = {}       # the device's last info message
         self.info_seq = 0
         self.info_cv = threading.Condition()
@@ -689,24 +693,40 @@ class TcpTransport(StreamTransport):
 # ---- remote boards: a minimal WebSocket server (RFC 6455, server side) ------
 # Only what a board needs: the upgrade, text frames, ping/pong and close; no
 # extensions, no fragmentation (the firmware sends each message whole).
-async def ws_accept(r, w, path=REMOTE_PATH):
-    """Answers a WebSocket upgrade for GET `path` on an asyncio stream: True
-    once the 101 is out. Anything else gets a 404 and False."""
+async def http_head(r):
+    """(method, path, {lower-case header: value}) of the next request on an
+    asyncio stream, or None (nothing in time, or not HTTP)."""
     try:
         head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), REMOTE_AUTH_S)
     except Exception:
-        return False
+        return None
     lines = head.decode("latin-1").split("\r\n")
     req = lines[0].split()
+    if len(req) < 2:
+        return None
     hdr = {}
     for ln in lines[1:]:
         k, _, v = ln.partition(":")
         hdr[k.strip().lower()] = v.strip()
+    return req[0], req[1].split("?")[0], hdr
+
+
+def http_status(w, code, text):
+    w.write(("HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+             % (code, text)).encode())
+
+
+async def ws_accept(r, w, path=REMOTE_PATH, head=None):
+    """Answers a WebSocket upgrade for GET `path` on an asyncio stream: True
+    once the 101 is out. Anything else gets a 404 and False."""
+    head = head or await http_head(r)
+    if head is None:
+        return False
+    method, rpath, hdr = head
     key = hdr.get("sec-websocket-key", "")
-    if (len(req) < 2 or req[0] != "GET" or req[1].split("?")[0] != path
+    if (method != "GET" or rpath != path
             or "websocket" not in hdr.get("upgrade", "").lower() or not key):
-        w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
-                b"Connection: close\r\n\r\n")
+        http_status(w, 404, "Not Found")
         return False
     acc = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
     w.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
@@ -778,7 +798,11 @@ class RemoteHub:
 
     async def _client(self, r, w):
         try:
-            ok = await ws_accept(r, w)
+            head = await http_head(r)
+            if head is not None and head[0] == "GET" and head[1].startswith(FW_PATH):
+                await self._firmware(head, w)
+                return
+            ok = await ws_accept(r, w, head=head or ("", "", {}))
             ok = ok and self._authentic(await asyncio.wait_for(ws_read(r, w), REMOTE_AUTH_S))
         except Exception:
             ok = False
@@ -798,6 +822,32 @@ class RemoteHub:
     def take(self):
         c, self.waiting = self.waiting, None
         return c
+
+    async def _firmware(self, head, w):
+        """GET /fw/<image> with the token in X-Buddy-Token: a board updating
+        over the internet fetches the images this server carries
+        (buddy_firmware/, next to this file). Only those two names."""
+        _, path, hdr = head
+        name, tok = path[len(FW_PATH):], self.link.token
+        if not (tok and hmac.compare_digest(hdr.get("x-buddy-token", "").encode(),
+                                            tok.encode())):
+            http_status(w, 401, "Unauthorized")
+        elif name not in FW_FILES or not os.path.isfile(os.path.join(FW_DIR, name)):
+            http_status(w, 404, "Not Found")
+        else:
+            fp = os.path.join(FW_DIR, name)
+            w.write(("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                     "Content-Length: %d\r\nConnection: close\r\n\r\n"
+                     % os.path.getsize(fp)).encode())
+            with open(fp, "rb") as f:
+                for chunk in iter(lambda: f.read(16384), b""):
+                    w.write(chunk)
+                    await w.drain()
+        try:
+            await w.drain()
+            w.close()
+        except Exception:
+            pass
 
 
 class RemoteTransport(StreamTransport):
@@ -859,6 +909,31 @@ class RemoteTransport(StreamTransport):
                 pass
         if self._closed is not None:
             self._closed.set()
+
+
+def remote_update(info, fw_dir=None):
+    """The "update" envelope body for a board on the internet that is older
+    than the images in fw_dir (and has their partition table: another one
+    moves the character pack, so it needs the cable), else None."""
+    import buddy_setup as bs
+    fw_dir = fw_dir or FW_DIR
+    try:
+        with open(os.path.join(fw_dir, "manifest.json"), encoding="utf-8") as f:
+            have = json.load(f).get("version")
+        with open(os.path.join(fw_dir, "partitions.bin"), "rb") as f:
+            layout = hashlib.md5(f.read()).hexdigest()[:8]
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (have and bs.is_older(info.get("ver"), have) and info.get("pt") == layout
+            and info.get("ota")):
+        return None
+    parts = []
+    for name in ("littlefs.bin", "firmware.bin"):  # the character first, as on WiFi
+        with open(os.path.join(fw_dir, name), "rb") as f:
+            data = f.read()
+        parts.append({"p": FW_FILES[name], "f": name, "n": len(data),
+                      "md5": hashlib.md5(data).hexdigest()})
+    return {"ver": have, "parts": parts}
 
 
 TRANSPORT_CLASSES = {"usb": SerialTransport, "wifi": TcpTransport, "remote": RemoteTransport}
@@ -973,6 +1048,12 @@ class Worker:
                 for env in (link.last_event, link.last_usage):  # catch it up
                     if env is not None:
                         await self._send(t, env)
+                if t.name == "Remoto":  # nobody pushes it from a LAN: offer it once
+                    up = remote_update(link.info)
+                    key = (link.info.get("mac"), up and up["ver"])
+                    if up and key not in link.offered:
+                        link.offered.add(key)
+                        await self._send(t, make_envelope("update", link.token, up))
                 await self._pump(t)
             except Exception:
                 pass

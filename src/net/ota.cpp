@@ -50,6 +50,54 @@ static bool readLine(WiFiClient &c, char *out, size_t cap) {
   return false;
 }
 
+static const esp_partition_t *current(bool fs) {
+  return fs ? esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                       ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr)
+            : esp_ota_get_running_partition();
+}
+
+bool holds(bool fs, size_t size, const char *md5) {
+  return md5Of(current(fs), size).equalsIgnoreCase(md5);
+}
+
+// `size` bytes from c into the part, md5 checked by Update.end(); false (and
+// the old image kept) on a stall, a short read or a mismatch
+bool writePart(Client &c, bool fs, size_t size, const char *md5,
+               void (*progress)(const char *what, int pct)) {
+  const char *what = fs ? "personagem" : "firmware";
+  progress(what, 0);
+  if (!Update.begin(size, fs ? U_SPIFFS : U_FLASH) || !Update.setMD5(md5)) {
+    Serial.printf("[ota] %s: %s\n", what, Update.errorString());
+    Update.abort();
+    return false;
+  }
+  size_t got = 0;
+  int shown = 0;
+  for (uint32_t t0 = millis(); got < size && millis() - t0 < STALL_MS;) {
+    int n = c.read(buf, size - got < sizeof(buf) ? size - got : sizeof(buf));
+    if (n <= 0) {
+      if (!c.connected())
+        break;
+      delay(1);
+      continue;
+    }
+    if (Update.write(buf, n) != (size_t)n)
+      break;
+    got += n;
+    t0 = millis();
+    int pct = (int)(got * 100 / size);
+    if (pct != shown)
+      progress(what, shown = pct);
+  }
+  if (got < size || !Update.end(true)) { // md5 checked here
+    Serial.printf("[ota] %s: %s\n", what, got < size ? "short" : Update.errorString());
+    Update.abort();
+    return false;
+  }
+  Serial.printf("[ota] %s written (%u bytes)\n", what, (unsigned)size);
+  return true;
+}
+
 bool serve(WiFiClient &c, const String &token,
            void (*progress)(const char *what, int pct)) {
   bool wrote = false, drew = false;
@@ -68,47 +116,16 @@ bool serve(WiFiClient &c, const String &token,
       c.print("err header\n");
       break;
     }
-    const esp_partition_t *now =
-        fs ? esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                      ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr)
-           : esp_ota_get_running_partition();
-    if (md5Of(now, size).equalsIgnoreCase(md5)) {
+    if (holds(fs, size, md5)) {
       c.print("same\n");
       continue;
     }
-    const char *what = fs ? "personagem" : "firmware";
-    progress(what, 0);
     drew = true;
-    if (!Update.begin(size, fs ? U_SPIFFS : U_FLASH) || !Update.setMD5(md5)) {
-      c.printf("err %s\n", Update.errorString());
-      Update.abort();
-      break;
-    }
     c.print("go\n");
-    size_t got = 0;
-    int shown = 0;
-    for (uint32_t t0 = millis(); got < size && millis() - t0 < STALL_MS;) {
-      int n = c.read(buf, size - got < sizeof(buf) ? size - got : sizeof(buf));
-      if (n <= 0) {
-        if (!c.connected())
-          break;
-        delay(1);
-        continue;
-      }
-      if (Update.write(buf, n) != (size_t)n)
-        break;
-      got += n;
-      t0 = millis();
-      int pct = (int)(got * 100 / size);
-      if (pct != shown)
-        progress(what, shown = pct);
-    }
-    if (got < size || !Update.end(true)) { // md5 checked here
-      c.printf("err %s\n", got < size ? "short" : Update.errorString());
-      Update.abort();
+    if (!writePart(c, fs, size, md5, progress)) {
+      c.print("err write\n");
       break;
     }
-    Serial.printf("[ota] %s written (%u bytes)\n", what, (unsigned)size);
     wrote = true;
     c.print("ok\n");
   }

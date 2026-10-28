@@ -217,8 +217,12 @@ def board_info(st):
 
 
 def wifi_target(dev):
-    """The board's address when it can take an update over WiFi, else None."""
-    return dev.get("ip") if dev.get("ota") and dev.get("wifi") == "up" else None
+    """The board's address when it can take an update over WiFi, else None:
+    it must already hold the partition table of this PC's images ("pt", 1.5.0
+    and later); another table moves the character pack, so the cable it is."""
+    import buddy_setup as bs
+    same = dev.get("pt") is not None and dev.get("pt") == bs.bundled_layout()
+    return dev.get("ip") if dev.get("ota") and dev.get("wifi") == "up" and same else None
 
 
 PLANS = {"claude_max": "Max", "claude_pro": "Pro", "claude_team": "Team",

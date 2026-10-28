@@ -118,13 +118,25 @@ CYD (WiFi de casa ou hotspot 4G)
 
 ### Fase 4: atualização pela internet
 
-- [ ] Ponte serve `/fw/manifest.json` (versão + sha256 de cada imagem) e
-      `/fw/<imagem>`, só com o token.
-- [ ] Placa mais antiga que o manifesto recebe da ponte um envelope `update`;
-      baixa personagem e firmware por HTTPS para o slot livre (`Update`),
-      confere o sha256, mostra a tela Atualizando e reinicia.
-- [ ] Segurança: o firmware novo só é marcado como bom depois de reconectar
-      à ponte (senão o bootloader volta para o anterior).
+- [x] Partições novas (1.5.0): os dois apps de 0x150000 para 0x170000
+      (1,44 MB, alinhados a 64 KB) e o LittleFS de 0x150000 para 0x110000
+      (o pacote do Clawd tem ~1 MB e o firmware só lê). Flash da 1.5.0: 90,3%,
+      146 KB livres. O personagem muda de lugar (0x2F0000), então a primeira
+      gravação da 1.5.0 é **pelo cabo** (`buddy_setup.update`).
+- [x] A placa informa a tabela que tem (`pt`: MD5 da tabela, 8 hex); o
+      companion só atualiza pelo WiFi, e a ponte só oferece pela internet,
+      quando ela bate com a das imagens (`bundled_layout`). Sem `pt`
+      (firmware antigo) = cabo.
+- [x] Ponte serve `/fw/<imagem>` (só `firmware.bin` / `littlefs.bin`, só com o
+      token) no mesmo 127.0.0.1:8790; o túnel publica `^/(device|fw/.+)$`.
+- [x] Placa remota mais antiga recebe o envelope `update` (uma vez por placa e
+      versão); fecha o WebSocket (um TLS por vez cabe na RAM), baixa por HTTPS
+      cada parte que não tem, grava com MD5 (`ota::writePart`, a mesma rotina
+      do WiFi) e reinicia.
+- [ ] Marcar o firmware novo como bom só depois de reconectar: o bootloader
+      do core Arduino não vem com rollback ligado; fica de fora (o MD5 já
+      impede gravar uma imagem corrompida).
+- [ ] Gravar a 1.5.0 na placa pelo cabo e testar uma atualização remota.
 
 ### Fase 5: teste de ponta a ponta
 
