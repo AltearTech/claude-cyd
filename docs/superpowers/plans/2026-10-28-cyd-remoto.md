@@ -136,7 +136,14 @@ CYD (WiFi de casa ou hotspot 4G)
 - [ ] Marcar o firmware novo como bom só depois de reconectar: o bootloader
       do core Arduino não vem com rollback ligado; fica de fora (o MD5 já
       impede gravar uma imagem corrompida).
-- [ ] Gravar a 1.5.0 na placa pelo cabo e testar uma atualização remota.
+- [x] Gravada a 1.5.0 pelo cabo numa placa (20:9b:a9:93:c5:54): tabela nova,
+      início, firmware e personagem no lugar novo em 4 min 23 s; token e WiFi
+      mantidos; a placa informa `pt` 0a58b8fb, igual ao das imagens.
+      Cuidado ao gravar: a ponte (aberta pelos hooks) pega a porta USB e
+      derruba a gravação ("The chip stopped responding"); deixe a ponte em
+      `"transport": "wifi"` durante a gravação pelo cabo.
+- [ ] Testar uma atualização remota de verdade (precisa de uma 1.5.1 no
+      servidor e da placa ligada pelo túnel).
 
 ### Fase 5: teste de ponta a ponta
 
