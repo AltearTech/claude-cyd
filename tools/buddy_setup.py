@@ -140,6 +140,7 @@ def _crc(b):
 
 
 LANDSCAPE, PORTRAIT = 1, 0  # NVS "rot": deitada (320x240) / em pé (240x320)
+ROTS = (0, 1, 2, 3)         # ... and 3 / 2: the same upside down (TFT rotation)
 
 
 def build_nvs(token, rot=None, pages=5):
@@ -150,8 +151,8 @@ def build_nvs(token, rot=None, pages=5):
     tok = token.encode("ascii")
     if len(tok) != 16:
         raise ValueError("token must be 16 characters")
-    if rot not in (None, LANDSCAPE, PORTRAIT):
-        raise ValueError("rot must be 1 (deitada) or 0 (em pé)")
+    if rot is not None and rot not in ROTS:
+        raise ValueError("rot must be 0..3 (1 deitada, 0 em pé, 3 / 2 de ponta-cabeça)")
 
     def entry(ns, typ, span, chunk, key, data8):
         e = bytearray(b"\xff" * 32)

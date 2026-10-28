@@ -23,6 +23,11 @@
 #define CAL_MAGIC_PORTRAIT 0x43594431UL  // "CYD1"
 #define CAL_MAGIC_LANDSCAPE 0x43594432UL // "CYD2"
 #define CAL_MARGIN 24          // screen inset of calibration targets
+#define CAL_FLIPPED 0x80000000UL // magic bit: made with the screen upside down
+
+static uint32_t calMagic(bool land, bool flipped) {
+  return (land ? CAL_MAGIC_LANDSCAPE : CAL_MAGIC_PORTRAIT) ^ (flipped ? CAL_FLIPPED : 0);
+}
 
 // Pressure metric: z = z1 + 4095 - z2 (bigger = firmer); untouched reads ~0.
 // Z_PRESS opens a new contact; the lower Z_HOLD keeps an established one alive
@@ -122,19 +127,25 @@ void Touch::begin(Display &disp, Storage &storage) {
   // x = portrait y and landscape y = 239 - portrait x, so lying down x reads
   // raw-Y and y reads raw-X backwards.
   bool land = w_ > h_;
+  flip_ = disp.tft().getRotation() >= 2;
   cal_.xUsesRawX = land ? 0 : 1;
   cal_.yUsesRawX = land ? 1 : 0;
   cal_.xLo = land ? 1590 : 1837;
   cal_.xHi = land ? 3477 : 3559;
   cal_.yLo = land ? 3559 : 1590;
   cal_.yHi = land ? 1837 : 3477;
-  cal_.magic = land ? CAL_MAGIC_LANDSCAPE : CAL_MAGIC_PORTRAIT;
+  cal_.magic = calMagic(land, false);
   calibrated_ = true;
+  needFlip_ = flip_; // the factory map is the upright one
   // A user recalibration (Settings -> Recalibrate, with visible targets) is
-  // saved to NVS and overrides these defaults in the orientation it was made in.
+  // saved to NVS and overrides these defaults in the orientation it was made
+  // in -- or in the same one turned 180 degrees, mirrored.
   TouchCal c{};
-  if (store_->getBytes("touchcal", &c, sizeof(c)) && c.magic == cal_.magic)
+  if (store_->getBytes("touchcal", &c, sizeof(c)) &&
+      (c.magic == calMagic(land, flip_) || c.magic == calMagic(land, !flip_))) {
+    needFlip_ = c.magic != calMagic(land, flip_);
     cal_ = c;
+  }
 }
 
 bool Touch::rawPressed() { return zQuick() >= (down_ ? Z_HOLD : Z_PRESS); }
@@ -181,6 +192,10 @@ bool Touch::read(int16_t &x, int16_t &y) {
   long sy = CAL_MARGIN + (long)(rawY - cal_.yLo) * span / (cal_.yHi - cal_.yLo);
   x = constrain((int)sx, 0, w_ - 1);
   y = constrain((int)sy, 0, h_ - 1);
+  if (needFlip_) { // the screen is the other way up from the map
+    x = w_ - 1 - x;
+    y = h_ - 1 - y;
+  }
   return true;
 }
 
@@ -272,7 +287,8 @@ void Touch::calibrate(Display &disp) {
     calibrated_ = false;
     return;
   }
-  cal_.magic = w_ > h_ ? CAL_MAGIC_LANDSCAPE : CAL_MAGIC_PORTRAIT;
+  cal_.magic = calMagic(w_ > h_, flip_);
+  needFlip_ = false; // this map is of the screen as it is now
   store_->putBytes("touchcal", &cal_, sizeof(cal_));
   calibrated_ = true;
 }

@@ -452,9 +452,12 @@ void setup() {
   Serial.println("\n[CYD Buddy] v" FW_VERSION " USB / WiFi + official Clawd character");
 
   // the orientation the PC picked ("orient" envelope -> NVS "rot"): 1 lying
-  // down (the default), 0 standing; every layout follows the panel's size
+  // down (the default), 0 standing, 3 / 2 the same upside down; every layout
+  // follows the panel's size
   storage.begin();
-  int rot = storage.getInt("rot", 1) == 0 ? 0 : 1;
+  int rot = storage.getInt("rot", 1);
+  if (rot < 0 || rot > 3)
+    rot = 1;
   net::hub.state().rot = rot;
   display.begin(rot);
   ui::begin(display);

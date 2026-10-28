@@ -19,6 +19,7 @@ CLI (talks to the running bridge, starting one if needed):
   python buddy_bridge.py wifi "<ssid>" "<password>"   # over USB only
   python buddy_bridge.py wifi --off
   python buddy_bridge.py remote wss://cyd.example.com/device   # or --off
+  python buddy_bridge.py orient virar        # or deitada / em-pe / ...-invertida
   python buddy_bridge.py stop                         # e.g. before flashing
 """
 import base64
@@ -62,7 +63,11 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455
 FW_PATH = "/fw/"      # remote boards download updates here (token header)
 FW_FILES = {"firmware.bin": "app", "littlefs.bin": "fs"}  # -> the "update" part
 FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buddy_firmware")
-BOARD_SETTINGS = {"/orient": ("orient", "rot"), "/battery": ("batt", "batt")}  # POST path -> envelope kind, 0/1 key
+# POST path -> envelope kind, key and its values (rot: 1 deitada, 0 em pé,
+# 3 / 2 the same upside down -- the TFT rotation)
+BOARD_SETTINGS = {"/orient": ("orient", "rot", (0, 1, 2, 3)),
+                  "/battery": ("batt", "batt", (0, 1))}
+ORIENTATIONS = {"deitada": 1, "em-pe": 0, "deitada-invertida": 3, "em-pe-invertida": 2}
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
 CFG = os.path.join(CLAUDE_DIR, "buddy.json")
@@ -1149,12 +1154,13 @@ class Handler(BaseHTTPRequestHandler):
             self._remote(tok, body)
         elif self.path in BOARD_SETTINGS:
             # the tray app's board settings, kept in the device's NVS:
-            # /orient {"rot": 1 deitada | 0 em pé} (it restarts into it),
-            # /battery {"batt": 1 tem bateria | 0 só no cabo}
-            kind, key = BOARD_SETTINGS[self.path]
+            # /orient {"rot": 1 deitada | 0 em pé | 3 / 2 upside down} (it
+            # restarts into it), /battery {"batt": 1 tem bateria | 0 só no cabo}
+            kind, key, values = BOARD_SETTINGS[self.path]
             v = body.get(key)
-            if not (isinstance(v, int) and not isinstance(v, bool) and v in (0, 1)):
-                self._send(400, {"ok": False, "error": key + " must be 0 or 1"})
+            if not (isinstance(v, int) and not isinstance(v, bool) and v in values):
+                self._send(400, {"ok": False, "error": "%s must be one of %s"
+                                 % (key, ", ".join(map(str, values)))})
             elif not self.link.connected:
                 self._send(502, {"ok": False, "error": "device not connected"})
             elif self._deliver(make_envelope(kind, tok, {key: v})):
@@ -1293,11 +1299,29 @@ def cli(argv):
     w.add_argument("ssid", nargs="?")
     w.add_argument("password", nargs="?", default="")
     w.add_argument("--off", action="store_true")
+    o = sub.add_parser("orient", help="turn the buddy's screen: " + " | ".join(ORIENTATIONS)
+                       + " | virar (180 degrees from where it is)")
+    o.add_argument("way", choices=list(ORIENTATIONS) + ["virar"])
     r = sub.add_parser("remote", help="where the buddy dials the server over the "
                                       "internet (wss://host/device), or --off")
     r.add_argument("url", nargs="?")
     r.add_argument("--off", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "orient":
+        st = _connected_bridge(port)
+        if not st or not st.get("connected"):
+            print("the buddy isn't reachable (USB / WiFi / remote)")
+            return 1
+        rot = ORIENTATIONS.get(a.way)
+        if rot is None:  # virar: the same orientation, the other way up
+            rot = int((st.get("device") or {}).get("rot", 1)) ^ 2
+        code, res = _client(port, "POST", "/orient", {"rot": rot})
+        if code != 200:
+            print("failed: %s" % res.get("error", code))
+            return 1
+        name = {v: k for k, v in ORIENTATIONS.items()}[rot]
+        print("screen: %s (the buddy restarts into it)" % name)
+        return 0
     if a.cmd == "remote":
         if not a.off and not a.url:
             ap.error("remote needs a URL (or --off)")
@@ -1371,7 +1395,7 @@ def cli(argv):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("status", "wifi", "stop", "remote"):
+    if argv and argv[0] in ("status", "wifi", "stop", "remote", "orient"):
         return cli(argv)
     ap = argparse.ArgumentParser(description="CYD buddy bridge (USB/WiFi)")
     ap.add_argument("--port", type=int, default=None)

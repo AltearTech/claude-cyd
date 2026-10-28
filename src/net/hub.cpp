@@ -339,9 +339,10 @@ void Hub::loop() {
       if (m.src == SRC_REMOTE && g_updateSet)
         g_updateSet(env["d"]);
     } else if (!strcmp(kind, "orient")) {
-      // {"rot": 0 | 1} from any link: main.cpp saves it, answers and restarts
+      // {"rot": 0..3} from any link (1 lying down, 0 standing, 3 / 2 upside
+      // down): main.cpp saves it, answers and restarts
       int r = env["d"]["rot"] | -1;
-      if (r == 0 || r == 1)
+      if (r >= 0 && r <= 3)
         g_state.rotReq = r;
     } else if (!strcmp(kind, "batt")) {
       // {"batt": 0 | 1}: is a battery fitted? main.cpp saves it and answers

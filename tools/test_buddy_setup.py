@@ -47,7 +47,9 @@ class TestNvs(unittest.TestCase):
         landscape = bs.build_nvs("0123456789abcdef", bs.LANDSCAPE)[:4096]
         self.assertEqual(struct.unpack("<i", landscape[64 + 128 + 24:64 + 128 + 28])[0], 1)
         with self.assertRaises(ValueError):
-            bs.build_nvs("0123456789abcdef", 3)
+            bs.build_nvs("0123456789abcdef", 4)
+        upside = bs.build_nvs("0123456789abcdef", 3)[:4096]  # deitada, de ponta-cabeça
+        self.assertEqual(struct.unpack("<i", upside[64 + 128 + 24:64 + 128 + 28])[0], 3)
 
     def test_token_must_be_16_chars(self):
         with self.assertRaises(ValueError):

@@ -41,7 +41,8 @@ struct AppState {
   String remoteErr;        // why the last dial failed (diagnostics)
   uint32_t netSeq = 0;     // bumps when links / WiFi change (screens repaint)
   uint32_t loopMax = 0;    // slowest loop pass (ms) since the last info message
-  uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing
+  uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing,
+                           // 3 / 2 the same upside down (TFT rotation)
   int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
   uint8_t batt = 0;        // a battery is fitted (NVS "batt"): 1 yes, 0 cable only
   int8_t battReq = -1;     // a "batt" envelope's pick, for main.cpp to apply

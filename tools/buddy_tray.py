@@ -56,8 +56,11 @@ POLL_S = 3
 TRANSPORTS = (("auto", "Automático (cabo, depois WiFi)"),
               ("usb", "Só o cabo USB"), ("wifi", "Só WiFi"))
 ROTATIONS = ((1, "Deitada (320×240, cabo USB à direita)"),
-             (0, "Em pé (240×320, cabo USB embaixo)"))  # NVS / info "rot"
-ROT_NAME = {1: "deitada", 0: "em pé"}
+             (0, "Em pé (240×320, cabo USB embaixo)"),
+             (3, "Deitada, de ponta-cabeça (cabo USB à esquerda)"),
+             (2, "Em pé, de ponta-cabeça (cabo USB em cima)"))  # NVS / info "rot"
+ROT_NAME = {1: "deitada", 0: "em pé", 3: "deitada, de ponta-cabeça",
+            2: "em pé, de ponta-cabeça"}
 BATTERY = ((0, "Não tem: fica sempre no cabo (o topo mostra USB)"),
            (1, "Tem bateria (o topo mostra a carga longe do cabo)"))  # NVS / info "batt"
 

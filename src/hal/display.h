@@ -7,7 +7,8 @@ namespace hal {
 // instance so the rest of the firmware never talks to TFT_eSPI globals.
 class Display {
 public:
-  void begin(uint8_t rotation); // 1 = landscape, USB on the right; 0 = portrait
+  void begin(uint8_t rotation); // 1 = landscape, USB on the right; 0 = portrait;
+                                // 3 / 2 = the same turned 180 degrees
   TFT_eSPI& tft() { return tft_; }
   void backlight(bool on);          // full on (at the user brightness) / off; instant
   void backlightLevel(uint8_t pct); // 0..100% via PWM, instant (also stops a glide)

@@ -29,7 +29,7 @@
 | `ask` | `{"tool"}` ou `{"q","h","o","m","p"}` | abre *Permitir?* ou a pergunta |
 | `usage` | `{"s":[pct,seg],"w":[...],"f":[...]}` | medidores de 5 h, semana e Fable (segundos até renovar) |
 | `wifi` | `{"ssid","pass"}` ou `{"off":true}` | entra na rede (só aceito pelo USB) ou desliga o WiFi |
-| `orient` | `{"rot": 0 \| 1}` | grava a orientação e reinicia |
+| `orient` | `{"rot": 0..3}` | grava a orientação e reinicia (1 deitada, 0 em pé, 3 / 2 as mesmas de ponta-cabeça) |
 | `batt` | `{"batt": 0 \| 1}` | grava se a placa tem bateria (0: o topo mostra sempre `USB`) |
 
 ### `event`
@@ -101,7 +101,7 @@ Todas as chamadas levam o cabeçalho `X-Buddy-Token`.
 | `POST /event` | estado | `202` (o último vence) |
 | `POST /ask` | como `ask` | `200`, `409` (já há uma na tela) ou `502` (sem placa) |
 | `POST /wifi` | `{"ssid","pass"}` ou `{"off":true}` | estado do WiFi da placa depois de tentar (`409` fora do USB) |
-| `POST /orient` | `{"rot": 0 \| 1}` | `200`, `400` ou `502` |
+| `POST /orient` | `{"rot": 0..3}` | `200`, `400` ou `502` |
 | `POST /battery` | `{"batt": 0 \| 1}` | `200`, `400` ou `502` |
 | `POST /quit` | `{}` | o bridge sai (o companion ou o próximo hook sobe outro) |
 

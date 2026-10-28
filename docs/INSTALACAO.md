@@ -143,7 +143,10 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
     deste PC (é dela que vêm os limites de uso que a CYD mostra; troque com `claude auth
     login`);
   - *Placa conectada*: MAC, versão, orientação, WiFi/IP, RAM e a versão que o PC tem;
-    *Tela: Deitada / Em pé* com **Aplicar** (a placa reinicia na nova posição);
+    *Tela: Deitada / Em pé*, ou as duas *de ponta-cabeça* (placa virada, cabo USB do
+    outro lado), com **Aplicar** (a placa reinicia na nova posição e o toque acompanha);
+    pelo terminal: `python3 ~/.claude/buddy_bridge.py orient virar` (gira 180°) ou
+    `orient deitada | em-pe | deitada-invertida | em-pe-invertida`;
     *Bateria: Não tem / Tem* com **Aplicar** (sem bateria o topo mostra sempre `USB`;
     com bateria, `USB` no cabo do PC e a carga estimada longe dele);
     **Atualizar a CYD...** e **Resetar e reinstalar...**.

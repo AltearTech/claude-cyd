@@ -30,6 +30,10 @@ private:
   Storage *store_ = nullptr;
   TouchCal cal_{};
   bool calibrated_ = false;
+  // upside down (display rotation 2 / 3): the panel's raw axes are the same,
+  // so the map of the upright orientation is used and mirrored (needFlip_)
+  // unless the calibration in use was itself made upside down
+  bool flip_ = false, needFlip_ = false;
   int w_ = 240, h_ = 320;
   // press/hold hysteresis: an open contact stays open at a lower pressure
   // floor, riding out mid-press dips; last good coords bridge noisy samples
