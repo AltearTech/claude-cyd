@@ -315,6 +315,72 @@ def restart_bridge():
     bridge_call("POST", "/quit", {})
 
 
+# the hooks the CYD needs (docs/INSTALACAO.md §3): every status event async,
+# plus the synchronous AskUserQuestion one; PermissionRequest stays opt-in
+HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop",
+               "SessionEnd", "Notification")
+
+
+def hook_command():
+    """`"<python>" "<this folder>/buddy_hook.py"`: a console python, since the
+    synchronous hooks answer Claude on stdout (pythonw.exe has none)."""
+    exe = sys.executable
+    con = os.path.join(os.path.dirname(exe), "python.exe")
+    if os.path.basename(exe).lower() == "pythonw.exe" and os.path.isfile(con):
+        exe = con
+    hook = os.path.join(HERE, "buddy_hook.py")
+    return '"%s" "%s"' % (exe.replace("\\", "/"), hook.replace("\\", "/"))
+
+
+def ensure_hooks(path=None, cmd=None):
+    """Adds to Claude Code's settings.json each CYD hook it lacks (any command
+    naming buddy_hook.py counts, whatever its python or path), keeping every
+    other key and hook, with a backup first. buddy.json "hooks": false turns
+    it off. Returns the events it added to; a settings.json that isn't JSON
+    is left alone."""
+    if load_cfg().get("hooks") is False:
+        return []
+    path = path or os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or CLAUDE_DIR,
+                                "settings.json")
+    cmd = cmd or hook_command()
+    try:
+        with open(path, encoding="utf-8") as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        settings = {}
+    if not isinstance(settings, dict) or not isinstance(settings.get("hooks", {}), dict):
+        raise ValueError("%s: not a settings object" % path)
+    hooks = settings.setdefault("hooks", {})
+
+    def has(event, ask):
+        return any("buddy_hook.py" in str(h.get("command", ""))
+                   and str(h.get("command", "")).rstrip().endswith(" ask") == ask
+                   for e in hooks.get(event) or [] if isinstance(e, dict)
+                   for h in e.get("hooks") or [] if isinstance(h, dict))
+
+    added = []
+    for ev in HOOK_EVENTS:
+        if not has(ev, False):
+            hooks.setdefault(ev, []).append(
+                {"hooks": [{"type": "command", "command": cmd, "async": True, "timeout": 10}]})
+            added.append(ev)
+    if not has("PreToolUse", True):
+        hooks.setdefault("PreToolUse", []).append(
+            {"matcher": "AskUserQuestion",
+             "hooks": [{"type": "command", "command": cmd + " ask", "timeout": 600}]})
+        added.append("AskUserQuestion")
+    if added:
+        if os.path.isfile(path):
+            shutil.copy2(path, path + time.strftime(".bak-buddy-%Y%m%d-%H%M%S"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    return added
+
+
 def git(*args, timeout=120):
     """git with no window, at low priority, never asking for a login (the
     Windows credential manager answers, or the call just fails)."""
@@ -1586,6 +1652,12 @@ class App:
     def run(self):
         import tkinter as tk
         import buddy_setup as bs
+        try:  # the CYD only hears from Claude through these
+            added = ensure_hooks()
+            if added:
+                log("hooks added to settings.json: " + ", ".join(added))
+        except Exception as e:
+            log("hooks: %r" % e)
         self.tray.start()
         self.tray.ready.wait(5)
         if self.updated:  # a board on an older firmware gets its own balloon next

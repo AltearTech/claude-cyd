@@ -158,6 +158,58 @@ class TestTrayHelpers(unittest.TestCase):
             bt.CFG = orig
 
 
+class TestEnsureHooks(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        p = mock.patch.object(bt, "CFG", os.path.join(self.dir, "buddy.json"))
+        p.start()
+        self.addCleanup(p.stop)
+        self.path = os.path.join(self.dir, "settings.json")
+        self.cmd = '"py" "/x/buddy_hook.py"'
+
+    def read(self):
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_adds_what_is_missing_and_keeps_the_rest(self):
+        other = {"type": "command", "command": "rtk hook claude"}
+        mine = {"type": "command", "command": 'python "C:/u/.claude/buddy_hook.py"'}
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"model": "x", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [other]}],
+                                               "Stop": [{"hooks": [mine]}]}}, f)
+        added = bt.ensure_hooks(self.path, self.cmd)
+        self.assertNotIn("Stop", added)  # an existing buddy hook counts, any python/path
+        self.assertIn("AskUserQuestion", added)
+        s = self.read()
+        self.assertEqual(s["model"], "x")
+        self.assertEqual(s["hooks"]["Stop"], [{"hooks": [mine]}])
+        self.assertEqual(s["hooks"]["PreToolUse"][0], {"matcher": "Bash", "hooks": [other]})
+        cmds = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertIn(self.cmd, cmds)
+        self.assertIn(self.cmd + " ask", cmds)
+        self.assertEqual(len(bt.HOOK_EVENTS), sum(
+            any("buddy_hook.py" in h["command"] for e in s["hooks"][ev] for h in e["hooks"])
+            for ev in bt.HOOK_EVENTS))
+        self.assertTrue(any(n.startswith("settings.json.bak-buddy-") for n in os.listdir(self.dir)))
+        self.assertEqual(bt.ensure_hooks(self.path, self.cmd), [])  # second run: nothing
+
+    def test_new_file_opt_out_and_broken_json(self):
+        self.assertEqual(len(bt.ensure_hooks(self.path, self.cmd)), len(bt.HOOK_EVENTS) + 1)
+        os.remove(self.path)
+        bt.save_cfg({"hooks": False}, bt.CFG)
+        self.assertEqual(bt.ensure_hooks(self.path, self.cmd), [])
+        self.assertFalse(os.path.exists(self.path))
+        bt.save_cfg({"hooks": None}, bt.CFG)
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{ not json")
+        with self.assertRaises(ValueError):
+            bt.ensure_hooks(self.path, self.cmd)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{ not json")  # untouched
+
+
 @unittest.skipUnless(bt.sys.platform.startswith("linux"), "Linux side of the tray")
 class TestLinux(unittest.TestCase):
     def setUp(self):

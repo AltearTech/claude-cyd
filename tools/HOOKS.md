@@ -39,6 +39,10 @@ no console window opens).
 
 ## 2. Hooks (`~/.claude/settings.json`)
 
+The tray app (`buddy_tray.py`) adds the hooks below that are missing every time
+it starts (backup first, other hooks untouched; `"hooks": false` in
+`buddy.json` turns that off). By hand, the same thing:
+
 All events are non-blocking (`async: true`), so they never slow Claude. Add the
 buddy helper to the events you want the device to react to:
 

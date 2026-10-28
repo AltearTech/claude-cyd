@@ -60,8 +60,15 @@ oferece a atualização às placas. O push no `main` chega sozinho aos PCs.
 
 ## 3. Registrar os hooks
 
-O instalador **não** mexe no `~/.claude/settings.json`. Acrescente os hooks uma vez
-(troque `<voce>` pelo seu usuário; use barras normais no caminho):
+O companion (bandeja) registra os hooks sozinho: toda vez que abre, acrescenta ao
+`~/.claude/settings.json` os que faltam (os assíncronos abaixo e o de `AskUserQuestion`),
+com um backup `settings.json.bak-buddy-<data>` antes, sem mexer nos outros hooks. Um
+hook que já chama o `buddy_hook.py`, com qualquer Python ou caminho, conta como
+registrado. Para cuidar deles à mão, ponha `"hooks": false` no `buddy.json`.
+Sessões já abertas do Claude Code só pegam hooks novos ao reabrir.
+
+O registro fica assim (troque `<voce>` pelo seu usuário; use barras normais no
+caminho); o `PermissionRequest` é opcional e só entra à mão:
 
 ```json
 {
@@ -188,7 +195,7 @@ Tudo acima vale também no Linux. As diferenças:
   entrar de novo na sessão. O pyserial vem no `python3-serial` (o Ubuntu já tem).
   Use o `python3` do sistema: só ele enxerga o `gi` (o ícone do painel).
 - **Instalar**: `python3 tools/install_pc.py`. Ele avisa o que ainda falta dos itens acima.
-- **Hooks**: os mesmos da seção 3, com `python3 "/home/<voce>/.claude/buddy_hook.py"`.
+- **Hooks**: os mesmos da seção 3; o companion os registra com o `python3` que o abriu.
 - **Ícone**: fica no painel de cima do GNOME, pela extensão *Ubuntu AppIndicators* (vem
   ativa no Ubuntu). O clique abre o menu. *Configurações...* e *Instalar numa CYD nova*
   também estão no menu de aplicativos, e os avisos chegam como notificações.

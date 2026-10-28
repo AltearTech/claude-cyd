@@ -18,8 +18,8 @@ The firmware images come from <repo>/firmware (committed with each release by
 --publish, so no PC has to compile), or from a PlatformIO build: --build, else
 $PLATFORMIO_BUILD_DIR/cyd, else <repo>/.pio/build/cyd; a missing LittleFS image
 (a full rebuild wipes it) is built with `pio run -t buildfs`.
-~/.claude/settings.json is never touched: hooks are registered by hand
-(docs/INSTALACAO.md).
+This script never touches ~/.claude/settings.json: the tray app it opens
+adds the CYD hooks that are missing there (buddy_tray.ensure_hooks).
 """
 import argparse
 import json
@@ -259,7 +259,11 @@ def main(argv=None):
                           "--updated" if a.updated else "--settings"],
                          close_fds=True, **({"creationflags": 0x00000008 | 0x00000200}
                                             if sys.platform == "win32" else
-                                            {"start_new_session": True}))
+                                            # not our stdout: a pipe on it would wait for the app
+                                            {"start_new_session": True,
+                                             "stdin": subprocess.DEVNULL,
+                                             "stdout": subprocess.DEVNULL,
+                                             "stderr": subprocess.DEVNULL}))
         print("app da bandeja aberto (ícone do Clawd perto do relógio)")
     return 0
 
