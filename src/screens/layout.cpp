@@ -29,8 +29,9 @@ void computeButtons(TFT_eSPI &t) {
     ackBtn = {168, H - 56 - 4, W - 168 - 4, 56}; // the right column, at the bottom
     return;
   }
-  denyBtn = {m, H - 56 - 6, half, 56};
-  approveBtn = {m + half + m, denyBtn.y, half, 56};
+  // full width, Permitir on top and the bigger one, Negar at the very bottom
+  denyBtn = {m, H - 44 - 6, W - 2 * m, 44};
+  approveBtn = {m, denyBtn.y - 4 - 48, W - 2 * m, 48};
   // full-width options of 40 px, 4 px apart, ending at 270 above the bar;
   // ask.cpp moves them down when a question has fewer
   for (int i = 0; i < 4; i++)
@@ -43,11 +44,12 @@ void computeButtons(TFT_eSPI &t) {
   ackBtn = {30, 244, W - 60, 48};
 }
 
-void drawHeader(const char *title, const char *note, uint16_t noteCol) {
+void drawHeader(const char *title, const char *note, uint16_t noteCol,
+                uint16_t titleCol) {
   TFT_eSPI &t = ui::tft();
   int W = t.width();
   t.fillRect(0, 0, W, HEAD_H, C_BG);
-  ui::gtext(title, 10, 20, &Silk16, C_CORAL, C_BG, L_BASELINE);
+  ui::gtext(title, 10, 20, &Silk16, titleCol, C_BG, L_BASELINE);
   if (note && *note) // whatever the title leaves, with a gap
     ui::gtextClamp(note, W - 10, 22, &VT25, noteCol, C_BG, R_BASELINE,
                    W - 30 - ui::textW(title, &Silk16));

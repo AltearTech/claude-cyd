@@ -94,16 +94,19 @@ Arquivos: `src/ui/theme.h`, `src/ui/widgets.h/.cpp`, `src/screens/layout.h/.cpp`
 
 ### Fase 2: telas de decisão (menores, maior impacto)
 
-- [ ] **Permitir** (`src/screens/ask.cpp`): cabeçalho âmbar PERMITIR?, nome da
+- [x] **Permitir** (`src/screens/ask.cpp`): cabeçalho âmbar PERMITIR?, nome da
       ferramenta grande, comando inteiro numa caixa de terminal, contagem
       regressiva segmentada dos ~26 s, NEGAR vazado em vermelho / PERMITIR cheio.
-- [ ] **Pergunta** (`ask.cpp`): opções 2x2 com número em selo, a escolhida com
+      O comando vem num campo novo `"c"` do envelope `ask` (o hook manda o
+      `command` / `file_path` / `url` da chamada, até 90 caracteres); em pé,
+      PERMITIR fica em cima de NEGAR, os dois na largura toda.
+- [x] **Pergunta** (`ask.cpp`): opções com número em selo, a escolhida com
       borda laranja; TERMINAL / OK no rodapé; página da pergunta longa mantida.
-- [ ] **Sua vez** (`src/screens/home.cpp`): selo SUA VEZ, "o Claude terminou /
-      e espera você", botão ENTENDI cheio na largura toda.
-- [ ] **Uso do plano** (`src/screens/usage.cpp`): Sessão 5h grande com 20
-      segmentos e "renova em", Semana e Fable menores, âmbar e "PERTO DO
-      LIMITE" acima de 80%.
+- [x] **Sua vez** (`src/screens/home.cpp`): SUA VEZ e "espera você" em âmbar
+      (`stateColor`), botão ENTENDI como antes.
+- [x] **Uso do plano** (`src/screens/usage.cpp`): Sessão 5h grande com 20
+      segmentos e "renova em", Semana e Fable menores, âmbar e "perto do
+      limite" a partir de 70% (vermelho a partir de 90%).
 - [ ] Testar deitada e em pé; versão 1.4.0-beta na placa pelo WiFi.
 
 ### Fase 3: Agentes, Projeto e Tendências (maior risco)

@@ -96,6 +96,7 @@ struct AppState {
   // on-device approval of a pending tool call (the PermissionRequest hook sends
   // an "ask" envelope, then polls the bridge, which relays our decision).
   String askTool;          // tool awaiting a tap; "" = none pending
+  String askCmd;           // its command / file / URL, one line ("" = not sent)
   uint32_t askId = 0;      // bumps on each ask
   String decision;         // "allow"/"deny"/"answer" once the user taps; "" = undecided
   uint32_t decidedId = 0;  // the askId the decision belongs to

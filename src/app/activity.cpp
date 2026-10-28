@@ -68,7 +68,7 @@ const char *actVerb(const char *st) {
 uint16_t stateColor(const char *st) {
   if (isWork(st)) return C_CORAL;                // orange (working)
   if (!strcmp(st, "dizzy")) return 0xA81F;       // purple
-  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return C_CORAL;
+  if (!strcmp(st, "attention") || !strcmp(st, "notification")) return C_AMBER; // your turn
   if (!strcmp(st, "error")) return C_NO;
   if (!strcmp(st, "celebrate")) return C_CORAL;
   if (!strcmp(st, "heart")) return 0xFB56;        // pink

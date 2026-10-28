@@ -286,6 +286,15 @@ class TestHookToBridge(_TmpDir):
     def test_ask_fails_open_when_device_away(self):
         self.assertEqual(bh._ask_decision(self.host, "t", "Bash", False, 5), "")
 
+    def test_ask_detail_is_the_line_worth_reading(self):
+        self.assertEqual(bh._ask_detail({"command": "git  push\norigin main"}),
+                         "git push origin main")
+        self.assertEqual(bh._ask_detail({"file_path": "/a/b.py", "content": "x"}), "/a/b.py")
+        self.assertEqual(bh._ask_detail({"url": "https://x.dev"}), "https://x.dev")
+        self.assertEqual(len(bh._ask_detail({"command": "y" * 500})), 90)
+        self.assertEqual(bh._ask_detail({"todos": []}), "")
+        self.assertEqual(bh._ask_detail(None), "")
+
     def _answer_later(self, decision, pick=0, delay=0.3):
         msg = {"askId": 1, "decision": decision, "pick": pick}
         threading.Timer(delay, self.link.decisions.set_from_notify,

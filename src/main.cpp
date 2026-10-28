@@ -99,6 +99,7 @@ static bool connShown = false;     // false: it repaints in full on its next pas
 static bool connAuto = false;      // opened because nobody connected (not a tap)
 static ConnView conn;
 #define ASK_Q_MS 115000UL // a question closes just before the hook's 120 s poll ends
+#define ASK_TOOL_MS 24000UL // an approval, just before the hook's ~26 s
 static uint32_t pressStart = 0;
 static bool longFired = false;
 
@@ -755,11 +756,13 @@ void loop() {
       decide("allow");
     } else if (tap && inRect(denyBtn, tx, ty)) {
       decide("deny");
-    } else if (now - askShownAt > 24000) {
+    } else if (now - askShownAt > ASK_TOOL_MS) {
       // close just BEFORE the hook stops polling (~26s) so a late tap can't land
       // on a prompt the hook has already abandoned; it then falls back cleanly.
       askOpen = false;
       forceRedraw = true;
+    } else {
+      tickAsk(now - askShownAt, ASK_TOOL_MS); // the countdown under the command
     }
     wasTouched = t;
     delay(5);

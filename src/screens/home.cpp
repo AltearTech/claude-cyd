@@ -278,12 +278,12 @@ void renderStatic(const char *st) {
       static const char *const ASK[3] = {"o Claude", "precisa", "de você"};
       for (int i = 0; i < 3; i++)
         gtext((done ? DONE : ASK)[i], G().c1.x + 6, capMid(&VT25, 62 + i * 26), &VT25,
-              i == 2 ? C_MUTED : C_TEXT, C_BG, L_BASELINE);
+              i == 2 ? C_AMBER : C_TEXT, C_BG, L_BASELINE);
     } else {
       gtext(done ? "o Claude terminou" : "o Claude precisa", W / 2,
             capMid(&VT25, 196), &VT25, C_TEXT, C_BG, C_BASELINE);
       gtext(done ? "e espera você" : "de você", W / 2, capMid(&VT25, 220), &VT25,
-            C_MUTED, C_BG, C_BASELINE);
+            C_AMBER, C_BG, C_BASELINE);
     }
     drawButton(ackBtn, "Entendi", C_CORAL, C_BG, C_CORAL);
     return;

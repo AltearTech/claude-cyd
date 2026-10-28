@@ -155,6 +155,7 @@ static void applyEvent(JsonVariant d) {
 // to the polling hook).
 static void applyAsk(JsonVariant d) {
   g_state.askTool = (const char *)(d["tool"] | "this tool");
+  g_state.askCmd = (const char *)(d["c"] | "");
   g_state.askQ = (const char *)(d["q"] | "");
   g_state.askHead = (const char *)(d["h"] | "");
   g_state.askProj = (const char *)(d["p"] | "");

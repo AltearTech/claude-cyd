@@ -254,12 +254,23 @@ def _post_event(host, tok, payload, spawn):
         raise
 
 
-def _ask_decision(host, tok, tool, spawn, timeout=26):
+def _ask_decision(host, tok, tool, spawn, timeout=26, detail=""):
     """Show an Allow/Deny prompt on the device, then poll the bridge for the
     tap. Returns "allow"/"deny", or "" on timeout/unreachable so the caller
     FAILS OPEN to Claude's normal permission prompt."""
-    d = _ask(host, tok, {"tool": tool}, spawn, timeout).get("decision", "")
+    payload = dict({"tool": tool}, **({"c": detail} if detail else {}))
+    d = _ask(host, tok, payload, spawn, timeout).get("decision", "")
     return d if d in ("allow", "deny") else ""
+
+
+def _ask_detail(tool_input):
+    """The one line of a tool call worth reading before allowing it (the
+    command, file or URL), cut to what the device's command box holds."""
+    ti = tool_input if isinstance(tool_input, dict) else {}
+    for k in ("command", "file_path", "url", "pattern", "path"):
+        if ti.get(k):
+            return _screen_text(ti[k], 90)
+    return ""
 
 
 def _screen_text(s, n):
@@ -646,7 +657,8 @@ def main():
     # a permission decision; fail OPEN (no output -> normal prompt) on timeout or
     # an unreachable device. Skips the stats/animation path below.
     if evt == "PermissionRequest":
-        d = _ask_decision(host, tok, data.get("tool_name", "this tool"), spawn)
+        d = _ask_decision(host, tok, data.get("tool_name", "this tool"), spawn,
+                          detail=_ask_detail(data.get("tool_input")))
         if d:
             # PermissionRequest contract: decision.behavior is "allow"|"block".
             print(json.dumps({"hookSpecificOutput": {

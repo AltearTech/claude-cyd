@@ -22,6 +22,8 @@ static uint32_t shownAsk = 0;
 static bool fullPage = false; // the question alone, before its options
 static bool needFull = false; // it doesn't fit above its options
 static int textPage = 0, textPages = 1;
+// an approval's countdown row (y, set by renderAsk) and what it shows
+static int cdY = 0, cdOn = -1, cdSec = -1;
 
 static int capOf(const GFXfont *f) { return -f->glyph['A' - f->first].yOffset; }
 static int descOf(const GFXfont *f) {
@@ -150,18 +152,25 @@ static void renderQuestion(TFT_eSPI &t, net::AppState &s) {
   }
   drawLines(s.askQ, start, n, 0, min(n, fit), f, needFull);
   for (int i = 0; i < s.askOptN; i++) {
+    // black card, its number in a square badge; a picked one (multiSelect)
+    // gets an orange rim and badge
     const ui::Rect &r = optBtns[i];
     bool picked = (s.pick >> i) & 1;
-    uint16_t fill = picked ? C_CORAL : C_CARD, fg = picked ? C_BG : C_TEXT;
-    t.fillRoundRect(r.x, r.y, r.w, r.h, 8, fill);
-    t.drawRoundRect(r.x, r.y, r.w, r.h, 8, picked ? C_CORAL : C_BTN);
+    uint16_t rim = picked ? C_CORAL : C_EDGE;
+    t.fillRoundRect(r.x, r.y, r.w, r.h, 8, C_CARD);
+    t.drawRoundRect(r.x, r.y, r.w, r.h, 8, rim);
+    if (picked)
+      t.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 7, rim);
+    int b = 20, bx = r.x + 8, by = r.y + (r.h - b) / 2;
+    t.fillRect(bx, by, b, b, picked ? C_CORAL : C_TRACK);
     char n[2] = {(char)('1' + i), 0};
-    ui::gtext(n, r.x + 12, ui::capMid(&Silk16, r.y + r.h / 2), &Silk16,
-              picked ? C_BG : C_CORAL, fill, L_BASELINE);
+    ui::gtext(n, bx + b / 2, ui::capMid(&Silk16, by + b / 2), &Silk16,
+              picked ? C_BG : C_TEXT, picked ? C_CORAL : C_TRACK, C_BASELINE);
     const char *lbl = s.askOpt[i].c_str();
-    const GFXfont *lf = ui::fitFont(lbl, r.w - 40, OPT_FONTS, 3);
-    ui::gtextClamp(lbl, r.x + 32, ui::capMid(lf, r.y + r.h / 2), lf, fg, fill,
-                   L_BASELINE, r.w - 40);
+    int lx = bx + b + 8, lw = r.x + r.w - 6 - lx;
+    const GFXfont *lf = ui::fitFont(lbl, lw, OPT_FONTS, 3);
+    ui::gtextClamp(lbl, lx, ui::capMid(lf, r.y + r.h / 2), lf, C_TEXT, C_CARD,
+                   L_BASELINE, lw);
   }
   termBtn.w = s.askMulti ? okBtn.w : W - 2 * termBtn.x; // the whole bar alone
   ui::drawButton(termBtn, "Terminal", C_BG);
@@ -180,32 +189,52 @@ void renderAsk() {
     renderQuestion(t, s);
     return;
   }
-  if (ui::landscape()) { // Clawd on the left, the request on the right
-    ui::drawMascot(t, 26, 64, 6, C_CORAL);
-    t.fillRect(32, 112, 60, 3, C_LINE); // his shadow
-    int x = 126, tw = W - x - 6;
-    ui::gtext("Permitir?", x, ui::capMid(&Silk24, 36), &Silk24, C_CORAL, C_BG,
-              L_BASELINE);
-    ui::gtext("o Claude quer executar", x + 2, ui::capMid(&VT20, 72), &VT20, C_MUTED,
-              C_BG, L_BASELINE);
-    ui::gtextClamp(s.askTool.c_str(), x, ui::capMid(&VT50, 112), &VT50, C_TEXT, C_BG,
-                   L_BASELINE, tw);
-    ui::gtextClamp(s.project.c_str(), x + 2, ui::capMid(&VT25, 157), &VT25, C_DIM,
-                   C_BG, L_BASELINE, tw);
-  } else { // one centred column
-    ui::gtext("Permitir?", W / 2, ui::capMid(&Silk24, 50), &Silk24, C_CORAL, C_BG,
-              C_BASELINE);
-    ui::drawMascot(t, (W - 48) / 2, 78, 4, C_CORAL);
-    ui::gtext("o Claude quer executar", W / 2, ui::capMid(&VT25, 128), &VT25,
-              C_MUTED, C_BG, C_BASELINE);
-    ui::gtextClamp(s.askTool.c_str(), W / 2, ui::capMid(&VT50, 166), &VT50, C_TEXT,
-                   C_BG, C_BASELINE, W - 20);
-    ui::gtextClamp(s.project.c_str(), W / 2, ui::capMid(&VT25, 206), &VT25, C_DIM,
-                   C_BG, C_BASELINE, W - 20);
+  // the request: the tool big, then what it would run in a terminal box, then
+  // the countdown (tickAsk) over the answers
+  drawHeader("Permitir?", s.project.c_str(), C_MUTED, C_AMBER);
+  ui::gtext("o Claude quer executar", Q_X, ui::capMid(&VT20, 44), &VT20, C_MUTED, C_BG,
+            L_BASELINE);
+  ui::gtextClamp(s.askTool.c_str(), Q_X - 2, ui::capMid(&VT50, 72), &VT50, C_TEXT, C_BG,
+                 L_BASELINE, Q_W);
+  if (s.askCmd.length()) {
+    const GFXfont *f = &VT20;
+    int start[MAX_LINES], bx = 6, by = 92, tx = bx + 22;
+    Q_W = W - bx - 8 - tx; // wrap() measures against Q_W
+    int n = wrap(s.askCmd.c_str(), f, start);
+    int show = min(n, ui::landscape() ? 2 : 3);
+    ui::drawPanel(t, bx, by, W - 2 * bx, 10 + show * f->yAdvance, 6, C_CARD, C_EDGE);
+    int y = by + 5 + capOf(f);
+    ui::gtext("$", bx + 8, y, f, C_CORAL, C_CARD, L_BASELINE);
+    for (int l = 0; l < show; l++, y += f->yAdvance) {
+      // the last line shown runs on to the end and is cut with "..."
+      int b = l + 1 < n && l + 1 < show ? start[l + 1] : s.askCmd.length();
+      String line = s.askCmd.substring(start[l], b);
+      line.trim();
+      ui::gtextClamp(line.c_str(), tx, y, f, C_TEXT, C_CARD, L_BASELINE, Q_W);
+    }
+    Q_W = W - 2 * Q_X;
   }
-  // the answers below, lying down or standing
+  cdY = approveBtn.y - 16;
+  cdOn = cdSec = -1; // the next tickAsk draws the whole bar
   ui::drawButton(denyBtn, "Negar", C_BG, C_NO, C_NO);
   ui::drawButton(approveBtn, "Permitir", C_CORAL, C_BG, C_CORAL);
+}
+
+void tickAsk(uint32_t elapsed, uint32_t total) {
+  TFT_eSPI &t = ui::tft();
+  int W = t.width(), segs = total / 1000; // one segment per second
+  int left = elapsed >= total ? 0 : (total - elapsed + 999) / 1000;
+  if (left == cdOn)
+    return;
+  ui::segBar(t, Q_X, cdY, W - Q_X - 46, 6, segs, left, C_AMBER, cdOn);
+  cdOn = left;
+  if (left != cdSec) {
+    cdSec = left;
+    char b[8];
+    snprintf(b, sizeof b, "%d s", left);
+    ui::blitText(W - 40, cdY - 7, 36, 20, b, W - Q_X, ui::capMid(&VT18, cdY + 3), &VT18,
+                 C_MUTED, C_BG, R_BASELINE, 36);
+  }
 }
 
 bool askPageTap(int x, int y) {

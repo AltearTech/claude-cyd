@@ -25,7 +25,9 @@ extern ui::Rect setBtns[6];
 
 void computeButtons(TFT_eSPI &t);
 
-// The header band (see HEAD_H): title in orange, `note` on the right.
-void drawHeader(const char *title, const char *note, uint16_t noteCol = C_MUTED);
+// The header band (see HEAD_H): title in orange (or titleCol), `note` on the
+// right.
+void drawHeader(const char *title, const char *note, uint16_t noteCol = C_MUTED,
+                uint16_t titleCol = C_CORAL);
 
 } // namespace screens
