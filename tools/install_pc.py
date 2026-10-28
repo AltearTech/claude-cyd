@@ -1,4 +1,4 @@
-"""Installs / updates the Claude CYD system on this Windows PC.
+"""Installs / updates the Claude CYD system on this Windows or Linux PC.
 
   python tools/install_pc.py [--build DIR] [--pio PATH] [--no-open]
   python tools/install_pc.py --publish [--build DIR]   (before a release commit)
@@ -7,8 +7,9 @@ Copies the hook, bridge, tray app and board installer into ~/.claude (where
 the registered hooks run them), the firmware images for the board wizard into
 ~/.claude/buddy_firmware (with manifest.json: version, and the commit they came
 from), draws the Clawd icon, adds two Start menu shortcuts (Claude CYD /
-Instalar numa CYD nova), closes the tray app already running, stops the bridge
-and opens the new tray app. On a PC without ~/.claude/buddy.json it also
+Instalar numa CYD nova; on Linux the same two entries in the app menu, and
+what apt packages are still missing), closes the tray app already running,
+stops the bridge and opens the new tray app. On a PC without ~/.claude/buddy.json it also
 creates the token and points "python" at this interpreter; "repo" (this
 checkout's origin) is where the tray app looks for updates.
 
@@ -134,6 +135,10 @@ def copy_firmware(src, dst, pio, extra=None):
 def close_tray():
     """An older copy of the tray app holds its one-instance lock, so the new
     one would exit at once: drop its icon, then end its process."""
+    if sys.platform != "win32":  # its socket and icon go with the process
+        subprocess.run(["pkill", "-f", "buddy_tray.py"], check=False)
+        time.sleep(1)
+        return
     import ctypes
     u32 = ctypes.windll.user32
     u32.FindWindowW.restype = ctypes.c_void_p
@@ -148,6 +153,16 @@ def close_tray():
 
 
 def shortcuts(py, icon):
+    if sys.platform != "win32":
+        import buddy_tray
+        apps = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(
+            os.path.expanduser("~"), ".local", "share"), "applications")
+        for name, label, arg in (("claude-cyd.desktop", "Claude CYD", "--settings"),
+                                 ("claude-cyd-install.desktop", "Instalar numa CYD nova",
+                                  "--install")):
+            buddy_tray.write_desktop(os.path.join(apps, name), label, arg)
+            print("atalho no menu de aplicativos:", label)
+        return
     menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs")
     tray = os.path.join(CLAUDE, "buddy_tray.py")
     for lnk, arg in (("Claude CYD.lnk", "--settings"),
@@ -158,6 +173,38 @@ def shortcuts(py, icon):
             lnk=os.path.join(menu, lnk), py=py, tray=tray, arg=arg, icon=icon, cwd=CLAUDE)
         subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False)
         print("atalho no menu Iniciar:", lnk[:-4])
+
+
+def linux_check():
+    """Report what this Linux still lacks (only reported: the hooks and the
+    bridge work without the tray app)."""
+    need = []
+    try:
+        import tkinter  # noqa: F401
+    except ImportError:
+        need.append("python3-tk")
+    try:
+        import gi
+        gi.require_version("AyatanaAppIndicator3", "0.1")
+        from gi.repository import AyatanaAppIndicator3  # noqa: F401
+    except (ImportError, ValueError):
+        need.append("gir1.2-ayatanaappindicator3-0.1")
+    try:
+        import esptool  # noqa: F401
+    except ImportError:
+        if not os.path.isdir(os.path.join(os.path.expanduser("~"), ".platformio", "packages",
+                                          "tool-esptoolpy")):
+            need.append("esptool")
+    if need:
+        print("FALTA neste Linux (o app da bandeja / gravar placas): sudo apt install "
+              + " ".join(need))
+    try:
+        import grp
+        if grp.getgrnam("dialout").gr_gid not in os.getgroups():
+            print("a porta USB da CYD pede o grupo dialout: sudo usermod -aG dialout $USER "
+                  "(e saia e entre de novo na sessão)")
+    except KeyError:
+        pass
 
 
 def main(argv=None):
@@ -177,8 +224,8 @@ def main(argv=None):
     pio = a.pio if a.pio and os.path.isfile(a.pio) else None
     if a.publish:
         return 0 if copy_firmware(a.build or build, RELEASE, pio) else 1
-    if sys.platform != "win32":
-        sys.exit("este instalador é para Windows (o app da bandeja usa a API dele)")
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        sys.exit("este instalador é para Windows ou Linux (o app da bandeja usa a API deles)")
     try:
         import serial  # noqa: F401
     except ImportError:
@@ -193,8 +240,13 @@ def main(argv=None):
 
     sys.path.insert(0, CLAUDE)
     import buddy_tray  # noqa: E402  (the copy just installed)
-    icon = os.path.join(CLAUDE, "claude_cyd.ico")
-    buddy_tray.write_icon(icon)
+    if sys.platform == "win32":
+        icon = os.path.join(CLAUDE, "claude_cyd.ico")
+        buddy_tray.write_icon(icon)
+    else:
+        icon = buddy_tray.ICON_PNG
+        buddy_tray.write_png(icon)
+        linux_check()
     print("ícone:", icon)
 
     close_tray()
@@ -205,7 +257,9 @@ def main(argv=None):
     if not a.no_open:
         subprocess.Popen([py, os.path.join(CLAUDE, "buddy_tray.py"),
                           "--updated" if a.updated else "--settings"],
-                         creationflags=0x00000008 | 0x00000200, close_fds=True)
+                         close_fds=True, **({"creationflags": 0x00000008 | 0x00000200}
+                                            if sys.platform == "win32" else
+                                            {"start_new_session": True}))
         print("app da bandeja aberto (ícone do Clawd perto do relógio)")
     return 0
 

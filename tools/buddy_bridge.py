@@ -389,9 +389,19 @@ def session_for(project, queue_path=QUEUE_STATE):
 
 def _desktop_session_dirs():
     # Store build: %LOCALAPPDATA%\Claude-Data\<package>; installer: %APPDATA%\Claude
+    # Linux: $XDG_CONFIG_HOME/Claude
+    if sys.platform != "win32":
+        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+        return [os.path.join(xdg, "Claude", "claude-code-sessions")]
     la, ra = os.environ.get("LOCALAPPDATA", ""), os.environ.get("APPDATA", "")
     return (glob.glob(os.path.join(la, "Claude-Data", "*", "claude-code-sessions"))
             + [os.path.join(ra, "Claude", "claude-code-sessions")])
+
+
+def _xdg_open(url):
+    import subprocess
+    subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def desktop_session(cli_id, dirs=None):
@@ -419,9 +429,10 @@ def desktop_session(cli_id, dirs=None):
 def open_project(project, opener=None, queue_path=QUEUE_STATE, dirs=None):
     """The device opened a project's page: show that session in Claude
     Desktop, which comes to the front with it. Returns the link, or "".
-    shortcut: Windows only (os.startfile) and app sessions only; a terminal
-    session is left alone -- add `open`/xdg-open or a terminal focus if needed."""
-    opener = opener or getattr(os, "startfile", None)
+    shortcut: Windows (os.startfile) and Linux (xdg-open) app sessions only; a
+    terminal session is left alone -- add a terminal focus if needed."""
+    opener = opener or getattr(os, "startfile", None) or (
+        _xdg_open if sys.platform.startswith("linux") else None)
     cli = session_for(project, queue_path)
     local = desktop_session(cli, dirs) if cli else ""
     if not (opener and local):
@@ -931,6 +942,8 @@ def _spawn_self():
     if sys.platform == "win32":
         # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         kw["creationflags"] = 0x00000008 | 0x08000000 | 0x00000200
+    else:
+        kw["start_new_session"] = True
     # a console python.exe without a console opens a terminal: use pythonw.exe
     exe, w = sys.executable, os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     if os.path.basename(exe).lower() == "python.exe" and os.path.isfile(w):

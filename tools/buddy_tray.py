@@ -1,9 +1,12 @@
-"""Claude CYD in the Windows notification area (tray).
+"""Claude CYD in the Windows notification area (tray), or the Linux top bar.
 
 Keeps buddy_bridge.py running with no console window, shows the link to the
 CYD in its icon (orange Clawd = connected, grey = looking for it) and holds the
 buddy.json settings behind a small window. Run it with pythonw.exe; the hook
 starts it beside the bridge, and a second copy exits at once.
+
+On Linux the icon is an AppIndicator (Ubuntu: gir1.2-ayatanaappindicator3-0.1,
+and GNOME's AppIndicator extension) and the windows need python3-tk.
 
 The bridge stays its own process: this app only starts it when it isn't
 running, reads its GET / every few seconds (which also keeps it from exiting
@@ -38,9 +41,17 @@ UPDATE_LOG = os.path.join(CLAUDE_DIR, "buddy_update.log")
 UPDATE_FIRST_S, UPDATE_EVERY_S, UPDATE_BUSY_S = 120, 6 * 3600, 600  # look soon, then every 6 h
 QUIET = 0x08000000 | 0x00004000  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 ICON = os.path.join(HERE, "claude_cyd.ico")
+ICON_PNG = os.path.join(HERE, "claude_cyd.png")  # Linux menus and windows
 ORANGE, GREY, DARK = (230, 117, 65), (140, 140, 140), (90, 90, 90)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "ClaudeCYD"
+AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+    os.path.expanduser("~"), ".config"), "autostart", "claude-cyd.desktop")
+LOGIN_LABEL = "Iniciar com o Windows" if sys.platform == "win32" else "Iniciar com o sistema"
+# windowless children: no console (Windows) / their own session (POSIX), so
+# they outlive the hook or app that started them
+DETACHED = ({"creationflags": 0x00000008 | 0x08000000 | 0x00000200}  # DETACHED | NO_WINDOW | NEW_GROUP
+            if sys.platform == "win32" else {"start_new_session": True})
 POLL_S = 3
 TRANSPORTS = (("auto", "Automático (cabo, depois WiFi)"),
               ("usb", "Só o cabo USB"), ("wifi", "Só WiFi"))
@@ -98,6 +109,11 @@ def write_icon(path, sizes=(16, 20, 24, 32, 48, 64, 128, 256), rgb=ORANGE):
         offset += len(img)
     with open(path, "wb") as f:
         f.write(out + b"".join(images))
+
+
+def write_png(path, size=256, rgb=ORANGE):
+    with open(path, "wb") as f:
+        f.write(png_bytes(size, clawd_rgba(size, rgb)))
 
 
 # ---- settings and the bridge (no Win32 here: tests import these) ------------
@@ -176,12 +192,9 @@ def bridge_call(method, path, body=None, timeout=3):
 
 def spawn_bridge():
     cfg = load_cfg()
-    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-          "stderr": subprocess.DEVNULL, "close_fds": True}
-    if sys.platform == "win32":
-        # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        kw["creationflags"] = 0x00000008 | 0x08000000 | 0x00000200
-    subprocess.Popen([bridge_python(cfg), os.path.join(HERE, "buddy_bridge.py")], **kw)
+    subprocess.Popen([bridge_python(cfg), os.path.join(HERE, "buddy_bridge.py")],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, **DETACHED)
 
 
 def status_text(st):
@@ -256,7 +269,19 @@ def board_facts(dev):
             ("Neste PC", "firmware " + (bs.bundled_version() or "nenhum"))]
 
 
+def write_desktop(path, name, args=""):
+    """A freedesktop launcher (app menu, autostart) that opens this app."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=%s\nExec=%s%s\nIcon=%s\n"
+                "Terminal=false\nCategories=Utility;\n"
+                % (name, tray_command().replace("%", "%%"), " " + args if args else "",
+                   ICON_PNG))
+
+
 def run_at_login():
+    if sys.platform != "win32":
+        return os.path.isfile(AUTOSTART)
     import winreg
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -267,6 +292,12 @@ def run_at_login():
 
 
 def set_run_at_login(on):
+    if sys.platform != "win32":
+        if on:
+            write_desktop(AUTOSTART, "Claude CYD")
+        elif os.path.isfile(AUTOSTART):
+            os.remove(AUTOSTART)
+        return
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
@@ -370,8 +401,10 @@ class Updater(threading.Thread):
             out.flush()
             subprocess.Popen([py, os.path.join(REPO_DIR, "tools", "install_pc.py"), "--updated"],
                              cwd=REPO_DIR, stdin=subprocess.DEVNULL, stdout=out,
-                             stderr=subprocess.STDOUT, creationflags=QUIET,
-                             env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                             stderr=subprocess.STDOUT,
+                             env=dict(os.environ, PYTHONIOENCODING="utf-8"),
+                             **({"creationflags": QUIET} if sys.platform == "win32" else
+                                {"start_new_session": True}))
 
 
 class Supervisor(threading.Thread):
@@ -645,11 +678,168 @@ if sys.platform == "win32":
                 save_cfg({"transport": TRANSPORTS[cmd - ID_T0][0]})
                 threading.Thread(target=restart_bridge, daemon=True).start()
 
+else:
+    class Tray(threading.Thread):
+        """Linux: the icon and its menu as an AppIndicator, on a Gtk main loop
+        of its own thread (Gtk is only ever touched here); balloons are
+        notify-send notifications. Without AppIndicator the app still runs:
+        no icon, the windows open from the app menu."""
+
+        def __init__(self, commands):
+            super().__init__(daemon=True)
+            self.commands = commands
+            self.state, self.tip = "down", "iniciando..."
+            self.update_label = None  # menu item while an update is waiting
+            self.ready = threading.Event()
+            self.ind = None
+            self._shown = None  # what the current menu was built from
+
+        def run(self):
+            try:
+                import gi
+                gi.require_version("Gtk", "3.0")
+                gi.require_version("AyatanaAppIndicator3", "0.1")
+                from gi.repository import AyatanaAppIndicator3 as AI, GLib, Gtk
+                self.GLib, self.Gtk = GLib, Gtk
+                icons = os.path.join(CLAUDE_DIR, "buddy_icons")
+                os.makedirs(icons, exist_ok=True)
+                for st, rgb in (("up", ORANGE), ("idle", GREY), ("down", DARK)):
+                    write_png(os.path.join(icons, "claude-cyd-%s.png" % st), 64, rgb)
+                self.ind = AI.Indicator.new("claude-cyd", "claude-cyd-down",
+                                            AI.IndicatorCategory.APPLICATION_STATUS)
+                self.ind.set_icon_theme_path(icons)
+                self.ind.set_title("Claude CYD")
+                self.ind.set_status(AI.IndicatorStatus.ACTIVE)
+                self._refresh()
+            except Exception:
+                log("tray: no AppIndicator (sudo apt install gir1.2-ayatanaappindicator3-0.1)\n"
+                    + traceback.format_exc())
+                self.ind = None
+                return
+            finally:
+                self.ready.set()
+            Gtk.main()
+
+        def _refresh(self):  # Gtk thread
+            self.ind.set_icon_full("claude-cyd-" + self.state, self.tip)
+            cur = str(load_cfg().get("transport", "auto")).lower()
+            key = (self.tip, self.update_label, cur, run_at_login())
+            if key == self._shown:
+                return False
+            self._shown = key
+            Gtk = self.Gtk
+            m, sub = Gtk.Menu(), Gtk.Menu()
+
+            def add(menu, label, do=None, check=None, radio=False):
+                it = Gtk.CheckMenuItem(label=label) if check is not None else Gtk.MenuItem(label=label)
+                if check is not None:
+                    it.set_draw_as_radio(radio)
+                    it.set_active(check)
+                if do:
+                    it.connect("activate", lambda _: do())
+                else:
+                    it.set_sensitive(False)
+                menu.append(it)
+                return it
+
+            def put(cmd):
+                return lambda: self.commands.put(cmd)
+
+            def restart():
+                threading.Thread(target=restart_bridge, daemon=True).start()
+
+            def transport(k):
+                return lambda: (save_cfg({"transport": k}), restart())
+
+            add(m, "CYD: " + self.tip)
+            m.append(Gtk.SeparatorMenuItem())
+            self.ind.set_secondary_activate_target(add(m, "Configurações...", put("settings")))
+            if self.update_label:
+                add(m, self.update_label, put("update"))
+            add(m, "Instalar numa CYD nova...", put("install"))
+            for k, label in TRANSPORTS:
+                add(sub, label, transport(k), check=cur == k, radio=True)
+            conn = Gtk.MenuItem(label="Conexão")
+            conn.set_submenu(sub)
+            m.append(conn)
+            add(m, "Reconectar", restart)
+            add(m, LOGIN_LABEL, lambda: set_run_at_login(not run_at_login()),
+                check=run_at_login())
+            m.append(Gtk.SeparatorMenuItem())
+            add(m, "Sair", put("quit"))
+            m.show_all()
+            self.ind.set_menu(m)
+            return False
+
+        def set_status(self, state, tip):  # any thread
+            self.state, self.tip = state, tip
+            if self.ind:
+                self.GLib.idle_add(self._refresh)
+
+        def balloon(self, title, text, click="update"):  # any thread
+            def show():
+                try:  # --action waits for the click (or the notification closing)
+                    r = subprocess.run(["notify-send", "-a", "Claude CYD", "-i", ICON_PNG,
+                                        "--action=default=Abrir", title, text],
+                                       capture_output=True, text=True, timeout=3600)
+                except Exception:
+                    return
+                if r.stdout.strip() == "default":
+                    self.commands.put(click)
+            threading.Thread(target=show, daemon=True).start()
+
+        def close(self):  # any thread
+            if self.ind:
+                self.GLib.idle_add(self.Gtk.main_quit)
+
+
+def one_instance(argv):
+    """Linux: the listening socket that makes this the one running copy, or
+    None after handing --settings / --install to the copy already running."""
+    import socket
+    name = "\0ClaudeCydTray-%d" % os.getuid()  # abstract: gone with the process
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        srv.bind(name)
+    except OSError:
+        srv.close()
+        want = "install" if "--install" in argv else "settings" if "--settings" in argv else None
+        if want:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.connect(name)
+                    c.sendall(want.encode())
+            except OSError:
+                pass
+        return None
+    srv.listen(4)
+    return srv
+
+
+def serve_commands(srv, commands):
+    """Windows a second copy (a menu shortcut, the installer) asks for."""
+    while True:
+        try:
+            c, _ = srv.accept()
+            with c:
+                cmd = c.recv(64).decode("ascii", "replace").strip()
+            if cmd in ("settings", "install", "quit"):
+                commands.put(cmd)
+        except OSError:
+            return
+
 
 # ---- the look: the CYD's black and Claude orange, flat cards -----------------
 BG, SIDE, CARD, EDGE = "#141414", "#0F0F0F", "#1E1E1E", "#2A2A2A"
 TEXT, MUTED, TINT, ACCENT, RED = "#F5F5F5", "#9A9A9A", "#2A1A12", "#E67541", "#F07167"
-FONT, BOLD = ("Segoe UI", 10), ("Segoe UI Semibold", 10)
+SANS, MONO = ("Segoe UI", "Consolas") if sys.platform == "win32" else ("Ubuntu", "Ubuntu Mono")
+
+
+def semi(size):  # Tk on Linux knows only normal / bold, not "Semibold" faces
+    return ("Segoe UI Semibold", size) if sys.platform == "win32" else (SANS, size, "bold")
+
+
+FONT, BOLD = (SANS, 10), semi(10)
 
 
 def apply_theme(root):
@@ -672,7 +862,7 @@ def apply_theme(root):
                         lowerbordercolor=MUTED)
             s.map(pre + kind, background=[("active", bg)],
                   indicatorbackground=[("pressed", TINT), ("selected", BG)])
-    s.configure("Title.TLabel", font=("Segoe UI Semibold", 13))
+    s.configure("Title.TLabel", font=semi(13))
     s.configure("Chip.TLabel", background=TINT, foreground=ACCENT, padding=(10, 3))
     s.configure("ChipOff.TLabel", background=EDGE, foreground=MUTED, padding=(10, 3))
     for name, bg, fg, hover, down in (("TButton", CARD, TEXT, "#262626", EDGE),
@@ -743,7 +933,7 @@ class Settings:
         draw_clawd(cv, 0, 0, 3, ACCENT)
         cv.grid(row=0, column=0)
         ttk.Label(brand, text="Claude CYD", style="Side.TLabel",
-                  font=("Segoe UI Semibold", 11)).grid(row=0, column=1, padx=(8, 0))
+                  font=semi(11)).grid(row=0, column=1, padx=(8, 0))
         self.nav = {}
         for i, (key, label) in enumerate(self.PAGES):
             self.nav[key] = ttk.Button(side, text=label, style="Nav.TButton", width=16,
@@ -880,7 +1070,7 @@ class Settings:
         ttk.Label(t, text="Token do PC", style="Card.Muted.TLabel").grid(row=0, column=0,
                                                                          sticky="w")
         ttk.Label(t, textvariable=self.token, style="Card.TLabel",
-                  font=("Consolas", 10)).grid(row=0, column=1, sticky="w", padx=(10, 10))
+                  font=(MONO, 10)).grid(row=0, column=1, sticky="w", padx=(10, 10))
         ttk.Button(t, text="Mostrar", command=lambda: self.toggle_token(tok)).grid(
             row=0, column=2)
         ttk.Label(t, text="As placas instaladas por este PC usam este token.",
@@ -936,7 +1126,7 @@ class Settings:
                 (self.open_sessions, "Ao tocar num agente, abrir a sessão no app do Claude"),
                 (self.usage, "Mostrar os limites de uso do plano na CYD"),
                 (self.tray, "Abrir este app sozinho quando o Claude for usado"),
-                (self.login, "Iniciar com o Windows"),
+                (self.login, LOGIN_LABEL),
                 (self.auto_update, "Atualizar sozinho pelo GitLab (confere a cada 6 h)"))):
             ttk.Checkbutton(beh, text=label, variable=var, style="Card.TCheckbutton").grid(
                 row=i, column=0, sticky="w", pady=2)
@@ -1099,7 +1289,7 @@ class Wizard:
         return lbl
 
     def logbox_here(self):
-        self.logbox = self.tk.Text(self.body, width=58, height=7, font=("Consolas", 9),
+        self.logbox = self.tk.Text(self.body, width=58, height=7, font=(MONO, 9),
                                    relief="flat", background=CARD, foreground=MUTED,
                                    insertbackground=TEXT, highlightthickness=1,
                                    highlightbackground=EDGE, padx=8, pady=6)
@@ -1195,14 +1385,14 @@ class Wizard:
         self.rot = self.tk.IntVar(value=dev.get("rot", 1) if dev.get("rot") in ROT_NAME else 1)
         if not self.update_mode:  # an update keeps the board's token and orientation
             self.ttk.Label(self.body, text="Como a tela vai ficar?",
-                           font=("Segoe UI", 9, "bold")).grid(row=self.row, column=0,
+                           font=(SANS, 9, "bold")).grid(row=self.row, column=0,
                                                               sticky="w", pady=(4, 0))
             self.row += 1
             for v, label in ROTATIONS:
                 self.ttk.Radiobutton(self.body, text=label, value=v,
                                      variable=self.rot).grid(row=self.row, column=0, sticky="w")
                 self.row += 1
-            self.ttk.Label(self.body, text="Token", font=("Segoe UI", 9, "bold")).grid(
+            self.ttk.Label(self.body, text="Token", font=(SANS, 9, "bold")).grid(
                 row=self.row, column=0, sticky="w", pady=(8, 0))
             self.row += 1
             self.ttk.Radiobutton(self.body, text="Usar o token deste PC (recomendado)",
@@ -1407,10 +1597,16 @@ class App:
         root = tk.Tk()
         root.withdraw()
         apply_theme(root)
-        try:
-            if not os.path.isfile(ICON):
-                write_icon(ICON)
-            root.iconbitmap(default=ICON)  # every window of the app: Clawd
+        try:  # every window of the app: Clawd
+            if sys.platform == "win32":
+                if not os.path.isfile(ICON):
+                    write_icon(ICON)
+                root.iconbitmap(default=ICON)
+            else:
+                if not os.path.isfile(ICON_PNG):
+                    write_png(ICON_PNG)
+                root._icon = tk.PhotoImage(file=ICON_PNG)  # kept: Tk drops unreferenced images
+                root.iconphoto(True, root._icon)
         except Exception as e:
             log("icon: %r" % e)
 
@@ -1446,21 +1642,30 @@ def main(argv=None):
     """`buddy_tray.py [--settings | --install]`: opens the settings window or
     the new-CYD wizard (in the copy already running, if there is one)."""
     argv = sys.argv[1:] if argv is None else argv
-    if sys.platform != "win32":
-        print("buddy_tray: Windows only")
+    srv = None
+    if sys.platform == "win32":
+        kernel32.CreateMutexW(None, False, "Local\\ClaudeCydTray")
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: one is running
+            hwnd = user32.FindWindowW("ClaudeCydTray", None)
+            if hwnd and ("--settings" in argv or "--install" in argv):
+                user32.PostMessageW(hwnd, WM_OPEN, 1 if "--install" in argv else 0, 0)
+            return 0
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp settings window
+        except Exception:
+            pass
+    elif sys.platform.startswith("linux"):
+        srv = one_instance(argv)
+        if srv is None:
+            return 0
+    else:
+        print("buddy_tray: Windows and Linux only")
         return 1
-    kernel32.CreateMutexW(None, False, "Local\\ClaudeCydTray")
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: one is running
-        hwnd = user32.FindWindowW("ClaudeCydTray", None)
-        if hwnd and ("--settings" in argv or "--install" in argv):
-            user32.PostMessageW(hwnd, WM_OPEN, 1 if "--install" in argv else 0, 0)
-        return 0
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp settings window
-    except Exception:
-        pass
     try:
         app = App()
+        if srv:
+            threading.Thread(target=serve_commands, args=(srv, app.commands),
+                             daemon=True).start()
         app.updated = "--updated" in argv
         if "--settings" in argv:
             app.commands.put("settings")

@@ -158,5 +158,46 @@ class TestTrayHelpers(unittest.TestCase):
             bt.CFG = orig
 
 
+@unittest.skipUnless(bt.sys.platform.startswith("linux"), "Linux side of the tray")
+class TestLinux(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        p = mock.patch.object(bt, "AUTOSTART", os.path.join(self.dir, "autostart", "c.desktop"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_run_at_login_is_an_autostart_entry(self):
+        self.assertFalse(bt.run_at_login())
+        bt.set_run_at_login(True)
+        self.assertTrue(bt.run_at_login())
+        with open(bt.AUTOSTART, encoding="utf-8") as f:
+            entry = f.read()
+        self.assertIn("Exec=" + bt.tray_command() + "\n", entry)
+        self.assertIn("Icon=" + bt.ICON_PNG, entry)
+        bt.set_run_at_login(False)
+        self.assertFalse(bt.run_at_login())
+        bt.set_run_at_login(False)  # already off: no error
+
+    def test_a_second_copy_hands_its_window_to_the_first(self):
+        import queue
+        import socket
+        from unittest import mock
+        with mock.patch.object(bt.os, "getuid", lambda: 10 ** 9 + os.getpid()):  # a name of our own
+            srv = bt.one_instance([])
+            self.assertIsNotNone(srv)
+            self.addCleanup(srv.close)
+            cmds = queue.Queue()
+            bt.threading.Thread(target=bt.serve_commands, args=(srv, cmds), daemon=True).start()
+            self.assertIsNone(bt.one_instance(["--install"]))
+            self.assertEqual(cmds.get(timeout=5), "install")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:  # junk is ignored
+                c.connect("\0ClaudeCydTray-%d" % bt.os.getuid())
+                c.sendall(b"rm -rf")
+            self.assertIsNone(bt.one_instance(["--settings"]))
+            self.assertEqual(cmds.get(timeout=5), "settings")
+
+
 if __name__ == "__main__":
     unittest.main()

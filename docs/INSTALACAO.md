@@ -1,6 +1,7 @@
 # Instalação e uso
 
-Este guia cobre um PC com Windows 10/11: instalar o lado do PC (hooks, bridge e
+Este guia cobre um PC com Windows 10/11 (o Linux tem as diferenças na
+[seção 9](#9-linux-ubuntu)): instalar o lado do PC (hooks, bridge e
 companion), registrar os hooks do Claude Code e gravar a placa. O firmware já vem
 compilado na pasta `firmware/` do repositório; compilar só é preciso para mexer nele.
 
@@ -177,3 +178,25 @@ Apague `%USERPROFILE%\.claude\buddy_*.py`, as pastas `buddy_firmware` e `buddy_r
 Iniciar; tire os hooks do
 `settings.json`; e, se marcou *Iniciar com o Windows*, desmarque antes (ou apague o
 valor `ClaudeCYD` em `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+
+## 9. Linux (Ubuntu)
+
+Tudo acima vale também no Linux. As diferenças:
+
+- **Pacotes** (uma vez): `sudo apt install python3-tk gir1.2-ayatanaappindicator3-0.1 esptool`
+  e `sudo usermod -aG dialout $USER`, que libera a porta USB e só vale depois de sair e
+  entrar de novo na sessão. O pyserial vem no `python3-serial` (o Ubuntu já tem).
+  Use o `python3` do sistema: só ele enxerga o `gi` (o ícone do painel).
+- **Instalar**: `python3 tools/install_pc.py`. Ele avisa o que ainda falta dos itens acima.
+- **Hooks**: os mesmos da seção 3, com `python3 "/home/<voce>/.claude/buddy_hook.py"`.
+- **Ícone**: fica no painel de cima do GNOME, pela extensão *Ubuntu AppIndicators* (vem
+  ativa no Ubuntu). O clique abre o menu. *Configurações...* e *Instalar numa CYD nova*
+  também estão no menu de aplicativos, e os avisos chegam como notificações.
+- **Porta da placa**: `/dev/ttyUSB0` (ou `/dev/ttyACM0`) no lugar de `COM14`.
+- **Iniciar com o sistema**: cria `~/.config/autostart/claude-cyd.desktop`.
+- **Tocar num agente** abre a sessão no app do Claude pelo `xdg-open`.
+- **Limites de uso**: precisam do `claude` (CLI) no PATH e logado (`claude auth login`).
+  Sem ele a CYD só não mostra os limites.
+- **Desinstalar**: além dos arquivos da seção 8 (com `claude_cyd.png` e a pasta
+  `buddy_icons`), apague `~/.local/share/applications/claude-cyd*.desktop` e
+  `~/.config/autostart/claude-cyd.desktop`.

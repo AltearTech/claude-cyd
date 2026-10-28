@@ -101,8 +101,8 @@ def _bridge_python():
 
 def _spawn_bridge():
     """Fire-and-forget: start the bridge headless, and the tray app beside it
-    (buddy_tray.py, Windows: it keeps the bridge up and shows its state; a
-    second copy exits at once). The current event is dropped (snapshot
+    (buddy_tray.py, Windows or a Linux desktop: it keeps the bridge up and
+    shows its state; a second copy exits at once). The current event is dropped (snapshot
     semantics — the next one heals the display); the bridge's port-bind makes
     concurrent spawns collapse to one instance."""
     import subprocess  # rare path: keep its import cost off every event
@@ -113,9 +113,13 @@ def _spawn_bridge():
     if sys.platform == "win32":
         # DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         kw["creationflags"] = 0x00000008 | 0x08000000 | 0x00000200
-        tray = os.path.join(here, "buddy_tray.py")
-        if os.path.isfile(tray) and _cfg_value("tray", True) is not False:
-            cmds.append([_bridge_python(), tray])
+    else:
+        kw["start_new_session"] = True  # outlive the hook's process group
+    tray = os.path.join(here, "buddy_tray.py")
+    desktop = sys.platform == "win32" or bool(
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if desktop and os.path.isfile(tray) and _cfg_value("tray", True) is not False:
+        cmds.append([_bridge_python(), tray])
     for cmd in cmds:
         try:
             subprocess.Popen(cmd, **kw)
