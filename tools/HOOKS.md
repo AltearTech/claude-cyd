@@ -21,8 +21,11 @@ The CYD shows its `token` on the bottom line of long-press → **Settings** (it
 is also printed on the USB serial console at boot as `[hub] token=…`).
 Optional keys:
 
-- `"transport"` — `"auto"` (default: USB, then WiFi), `"usb"`, `"wifi"`, or
-  a list such as `["usb", "wifi"]`.
+- `"transport"` — `"auto"` (default: USB, then WiFi, then remote), `"usb"`,
+  `"wifi"`, `"remote"`, or a list such as `["usb", "wifi"]`.
+- `"remote_port"` / `"remote_bind"` — where boards on the internet dial in
+  (default `127.0.0.1:8790`, path `/device`; publish it with a Cloudflare
+  Tunnel, docs/PROTOCOLO.md).
 - `"serial"` — a fixed port for the USB link (`"COM7"`, `/dev/ttyUSB0`);
   otherwise CH340 / CP210x / FTDI / Espressif USB ports are probed.
 - `"device"` — the buddy's WiFi address (`"192.168.1.40"` or `host:port`);

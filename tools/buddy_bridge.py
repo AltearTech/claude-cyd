@@ -3,8 +3,10 @@
 
 buddy_hook.py POSTs a small HTTP surface (POST /event, POST /ask,
 GET /decision, GET /) to 127.0.0.1, and this bridge relays it to the device
-over whichever link is available -- the USB cable or the LAN.
-All three carry the same messages: host->device envelopes
+over whichever link is available -- the USB cable, the LAN, or the internet:
+a board on a phone's hotspot dials in to a WebSocket on 127.0.0.1:8790
+(/device), which a Cloudflare Tunnel publishes (docs/superpowers/plans/
+2026-10-28-cyd-remoto.md). All of them carry the same messages: host->device envelopes
 {"k":kind,"tok":token,"d":{...}} and device->host JSON {"t":"decision"|
 "info",...}; only the framing differs (docs/DESIGN.md §3).
 
@@ -18,10 +20,14 @@ CLI (talks to the running bridge, starting one if needed):
   python buddy_bridge.py wifi --off
   python buddy_bridge.py stop                         # e.g. before flashing
 """
+import base64
 import glob
+import hashlib
+import hmac
 import json
 import os
 import re
+import struct
 import threading
 import time
 
@@ -29,7 +35,7 @@ DEVICE_HOST = "claude-cyd.local"  # mDNS name the device announces on WiFi
 WIFI_PORT = 8788                  # the device's line-protocol TCP port
 LINE_PREFIX = b"@buddy "          # device->host lines on USB / TCP streams
 
-TRANSPORTS = ("usb", "wifi")  # "auto" order: cable, then LAN (BLE was dropped)
+TRANSPORTS = ("usb", "wifi", "remote")  # "auto" order: cable, LAN, internet
 # USB-serial bridges a CYD may carry (CH340, CP210x, FTDI, native Espressif);
 # other serial devices are never probed, so nothing else gets our JSON.
 USB_VIDS = {0x1A86, 0x10C4, 0x0403, 0x303A}
@@ -47,6 +53,11 @@ ASK_HOLD_S = 30       # an unanswered prompt blocks new ones this long (>= the
 ASK_Q_HOLD_S = 125    # same for an AskUserQuestion prompt (hook polls 120 s)
 USAGE_ASK_S = 180     # plan limits (/usage) asked of Claude Code this often
 USAGE_SEND_S = 60     # ... and re-sent this often (a rebooted device catches up)
+REMOTE_PORT = 8790    # remote boards dial in here (127.0.0.1, behind the tunnel)
+REMOTE_PATH = "/device"
+REMOTE_AUTH_S = 5     # a board dialing in must send its token this fast
+WS_MAX = 16384        # the biggest WebSocket frame taken from a board
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"  # RFC 6455
 BOARD_SETTINGS = {"/orient": ("orient", "rot"), "/battery": ("batt", "batt")}  # POST path -> envelope kind, 0/1 key
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
@@ -319,7 +330,8 @@ class Link:
         self.decisions = DecisionStore()
         self.asks = AskGate()
         self.connected = False
-        self.transport = ""  # "USB" / "WiFi" while connected
+        self.transport = ""  # "USB" / "WiFi" / "Remoto" while connected
+        self.remote = None   # RemoteHub while "remote" is a transport
         self.info = {}       # the device's last info message
         self.info_seq = 0
         self.info_cv = threading.Condition()
@@ -673,7 +685,182 @@ class TcpTransport(StreamTransport):
             self._closed.set()
 
 
-TRANSPORT_CLASSES = {"usb": SerialTransport, "wifi": TcpTransport}
+# ---- remote boards: a minimal WebSocket server (RFC 6455, server side) ------
+# Only what a board needs: the upgrade, text frames, ping/pong and close; no
+# extensions, no fragmentation (the firmware sends each message whole).
+async def ws_accept(r, w, path=REMOTE_PATH):
+    """Answers a WebSocket upgrade for GET `path` on an asyncio stream: True
+    once the 101 is out. Anything else gets a 404 and False."""
+    try:
+        head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), REMOTE_AUTH_S)
+    except Exception:
+        return False
+    lines = head.decode("latin-1").split("\r\n")
+    req = lines[0].split()
+    hdr = {}
+    for ln in lines[1:]:
+        k, _, v = ln.partition(":")
+        hdr[k.strip().lower()] = v.strip()
+    key = hdr.get("sec-websocket-key", "")
+    if (len(req) < 2 or req[0] != "GET" or req[1].split("?")[0] != path
+            or "websocket" not in hdr.get("upgrade", "").lower() or not key):
+        w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n"
+                b"Connection: close\r\n\r\n")
+        return False
+    acc = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+    w.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+             "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
+    await w.drain()
+    return True
+
+
+def ws_frame(data, op=1):
+    """One unmasked server frame (op 1 text, 8 close, 10 pong)."""
+    n = len(data)
+    if n < 126:
+        head = bytes([0x80 | op, n])
+    elif n < 65536:
+        head = bytes([0x80 | op, 126]) + struct.pack(">H", n)
+    else:
+        head = bytes([0x80 | op, 127]) + struct.pack(">Q", n)
+    return head + data
+
+
+async def ws_read(r, w):
+    """The next text message from a board (its frames are masked), pings
+    answered on the way; None when it closes or breaks the rules (unmasked,
+    fragmented or oversized: not our firmware)."""
+    while True:
+        b0, b1 = await r.readexactly(2)
+        op, n = b0 & 0x0F, b1 & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", await r.readexactly(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", await r.readexactly(8))[0]
+        if not (b0 & 0x80 and b1 & 0x80) or n > WS_MAX:
+            return None
+        mask = await r.readexactly(4)
+        data = bytes(c ^ mask[i % 4] for i, c in enumerate(await r.readexactly(n)))
+        if op == 1:
+            return data
+        if op == 8:
+            return None
+        if op == 9:
+            w.write(ws_frame(data, 10))
+
+
+class RemoteHub:
+    """Boards on the internet dial in here: the WebSocket server on
+    127.0.0.1:remote_port (/device) that the tunnel publishes. A connection is
+    handed to the worker only once its first message is {"t":"auth","tok":
+    <token>} -- nothing (the token included, in every envelope) goes to a
+    socket that hasn't proven it. The newest wins: a board that reconnects
+    leaves a stale socket behind, so it replaces the one in use."""
+
+    def __init__(self, link):
+        self.link = link
+        self.waiting = None  # (reader, writer): authenticated, not yet taken
+        self.active = None   # the RemoteTransport in use
+        self.server = None
+
+    async def start(self, host, port):
+        self.server = await asyncio.start_server(self._client, host, port)
+
+    def _authentic(self, msg):
+        try:
+            obj = json.loads(msg.decode("utf-8")) if msg else None
+        except Exception:
+            return False
+        tok = self.link.token
+        return (isinstance(obj, dict) and obj.get("t") == "auth" and bool(tok)
+                and hmac.compare_digest(str(obj.get("tok", "")).encode(), tok.encode()))
+
+    async def _client(self, r, w):
+        try:
+            ok = await ws_accept(r, w)
+            ok = ok and self._authentic(await asyncio.wait_for(ws_read(r, w), REMOTE_AUTH_S))
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                w.write(ws_frame(b"", 8))
+                w.close()
+            except Exception:
+                pass
+            return
+        old, self.waiting = self.waiting, (r, w)
+        if old is not None:
+            old[1].close()
+        if self.active is not None:  # the board came back: drop the stale one
+            await self.active.close()
+
+    def take(self):
+        c, self.waiting = self.waiting, None
+        return c
+
+
+class RemoteTransport(StreamTransport):
+    """The internet: a board that dialed in to RemoteHub. open() takes the
+    waiting connection and runs the usual hello / info handshake over it --
+    one JSON message per text frame, no "@buddy " prefix."""
+    name = "Remoto"
+
+    def __init__(self, link):
+        super().__init__(link)
+        self._w = None
+
+    async def open(self, dormant=False):
+        hub = self.link.remote
+        c = hub.take() if hub is not None else None
+        if c is None:
+            return False
+        r, self._w = c
+        self._closed = asyncio.Event()
+        asyncio.ensure_future(self._reader(r, self._w, self._closed))
+        if await self._handshake():
+            hub.active = self
+            return True
+        await self.close()
+        return False
+
+    async def _reader(self, r, w, closed):
+        try:
+            while True:
+                msg = await ws_read(r, w)
+                if msg is None:
+                    break
+                try:
+                    obj = json.loads(msg.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(obj, dict):
+                    self.link.on_message(obj)
+        except Exception:
+            pass
+        closed.set()
+
+    async def send(self, env):
+        w = self._w
+        if w is None:
+            raise RuntimeError("not open")
+        w.write(ws_frame(env))
+        await w.drain()
+
+    async def close(self):
+        hub = self.link.remote
+        if hub is not None and hub.active is self:
+            hub.active = None
+        w, self._w = self._w, None
+        if w is not None:
+            try:
+                w.close()
+            except Exception:
+                pass
+        if self._closed is not None:
+            self._closed.set()
+
+
+TRANSPORT_CLASSES = {"usb": SerialTransport, "wifi": TcpTransport, "remote": RemoteTransport}
 
 
 class Worker:
@@ -751,6 +938,14 @@ class Worker:
         self._send_lock = asyncio.Lock()
         link.loop = asyncio.get_running_loop()
         link.slot.attach(link.loop)
+        if "remote" in self.order:  # boards on the internet dial in to us
+            link.remote = RemoteHub(link)
+            try:
+                await link.remote.start(
+                    str(link.cfg.get("remote_bind", "127.0.0.1")),
+                    int(link.cfg.get("remote_port", REMOTE_PORT) or REMOTE_PORT))
+            except OSError:
+                link.remote = None  # the port is taken: no remote link here
         scan_until = time.monotonic() + SCAN_WINDOW_S
         last_try = last_usb = 0.0
         while True:
@@ -759,6 +954,8 @@ class Worker:
             if now - last_try >= (DORMANT_GAP_S if dormant else RETRY_S):
                 last_try = last_usb = now
                 t = await self._connect(dormant)
+            elif link.remote is not None and link.remote.waiting is not None:
+                t = await self._connect(dormant, ("remote",))  # it just dialed in
             elif dormant and "usb" in self.order and now - last_usb >= RETRY_S:
                 # a cable costs no radio time: a CYD plugged in while dormant
                 # links within seconds instead of at the next full attempt
@@ -1056,7 +1253,7 @@ def main(argv=None):
                          "buddy through this bridge")
     ap.add_argument("--idle-exit", type=float, default=IDLE_EXIT_S)
     ap.add_argument("--transport", default=None,
-                    help="override buddy.json: auto | usb | wifi")
+                    help="override buddy.json: auto | usb | wifi | remote")
     ap.add_argument("--no-link", action="store_true",
                     help="HTTP surface only, no device link (tests)")
     args = ap.parse_args(argv)

@@ -10,6 +10,13 @@
 - **Links**: USB serial (CH340, 115200 8N1) ou TCP na porta **8788** no WiFi (a placa
   anuncia `claude-cyd.local` por mDNS). O mesmo formato nos dois. Não há criptografia:
   o token cruza a rede local em texto.
+- **Remoto (internet)**: a placa liga para a ponte por WebSocket em
+  `wss://<host>/device`, que um Cloudflare Tunnel entrega a `127.0.0.1:8790` no
+  servidor (TLS até a Cloudflare). A primeira mensagem da placa é
+  `{"t": "auth", "tok": <token>}`; sem ela (ou com o token errado) em 5 s a ponte
+  fecha a conexão sem mandar nada. Depois, o mesmo protocolo: um envelope ou uma
+  mensagem da placa por quadro de texto, sem o prefixo `@buddy `. Uma placa que
+  reconecta substitui a conexão antiga.
 
 ## PC → placa
 

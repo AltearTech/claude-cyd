@@ -1,0 +1,110 @@
+# CYD remota (pelo 4G do celular) — plano de implementação
+
+> Passos com checkbox (`- [ ]`). Uma fase por vez: cada uma testada antes da
+> próxima.
+
+**Objetivo:** a CYD acompanha os projetos que rodam num **computador dedicado
+(Ubuntu)**, de qualquer lugar: ligada ao WiFi de casa ou ao hotspot do celular
+(4G), pela internet.
+
+**Decisões:** endereço público por **Cloudflare Tunnel** (subdomínio próprio,
+sem abrir porta no roteador); servidor **Ubuntu**; atualização de firmware
+**também pela internet**.
+
+## Por que muda a direção da conexão
+
+Hoje a CYD é servidora: a ponte do PC a procura na rede local (TCP 8788,
+`claude-cyd.local`). No 4G a operadora bloqueia conexões de entrada (CGNAT), e o
+computador dedicado está em outra rede. Então a CYD passa a **ligar para fora**,
+para `wss://[HOST]/device`, que o Cloudflare Tunnel entrega à ponte no
+computador dedicado. Nada novo fica exposto além disso.
+
+```
+CYD (WiFi de casa ou hotspot 4G)
+  └─ wss://[HOST]/device  (TLS, token)
+       └─ Cloudflare Tunnel (cloudflared no servidor)
+            └─ ponte: 127.0.0.1:8790 (só /device e /fw)
+                 └─ hooks do Claude Code -> 127.0.0.1:8787 (como hoje, só local)
+```
+
+## Restrições globais
+
+- **Só o necessário fica público:** o túnel aponta para uma porta nova (8790)
+  que serve apenas `/device` (WebSocket da placa) e `/fw` (imagens de firmware).
+  A API dos hooks (`/event`, `/ask`...) continua só em 127.0.0.1:8787.
+- **Autenticação:** o token da placa (o mesmo do `buddy.json`) vai na primeira
+  mensagem; token errado fecha a conexão. O TLS vem do Cloudflare. A placa
+  confere o certificado (raízes da Google Trust Services e da Let's Encrypt,
+  usadas pela Cloudflare), nada de `setInsecure()`.
+- **Mesmo protocolo:** pelo WebSocket passam as mesmas linhas JSON do cabo e do
+  WiFi local (`docs/PROTOCOLO.md`); a placa só ganha um transporte novo.
+- **Flash:** ~177 KB livres no slot (1.4.1 em 87,1%). TLS + WebSocket custam
+  algo como 60-90 KB: medir logo no começo da Fase 2.
+- **Rede local continua:** em casa, USB e WiFi local seguem como hoje; o remoto
+  é mais um transporte (`transport` "auto" tenta USB, WiFi local e remoto).
+- Sem dependências novas na placa além do que o core do ESP32 já tem
+  (`WiFiClientSecure`, `Update`); na ponte, `python3-websockets` do apt.
+
+## Antes de começar (você)
+
+- [ ] Um domínio gerenciado pela Cloudflare e o nome do subdomínio
+      (ex.: `cyd.[seu-dominio]`) -> `[HOST]`.
+- [ ] No computador dedicado: Ubuntu, Claude Code instalado e logado
+      (`claude auth login`), `cloudflared` instalado e logado
+      (`cloudflared tunnel login`).
+
+---
+
+### Fase 1: ponte com endpoint remoto (servidor)
+
+- [x] `buddy_bridge.py`: servidor WebSocket em 127.0.0.1:8790 (`/device`), com
+      o token na primeira mensagem, keepalive e reconexão do lado da placa;
+      vira um `Transport` como `TcpTransport` (as mesmas envelopes, decisões
+      de Permitir/Pergunta, uso do plano). WebSocket mínimo na própria ponte
+      (`ws_accept` / `ws_read` / `ws_frame`), sem biblioteca nova; a placa que
+      reconecta substitui a conexão antiga.
+- [x] `buddy.json` ganha `"remote_port"` / `"remote_bind"` (127.0.0.1:8790) e
+      `transport` aceita `"remote"` (o "auto" tenta USB, WiFi e remoto).
+- [x] Testes com uma placa falsa (cliente WebSocket): token certo / errado,
+      caminho errado, evento chega, decisão volta, reconexão.
+- Fica para a Fase 3: a ponte ainda sai sozinha depois de 10 min sem hooks
+  (`--idle-exit`); no servidor ela roda como serviço, sem sair.
+
+### Fase 2: placa liga para fora (firmware)
+
+- [ ] Várias redes WiFi guardadas (até 3, ex.: casa + celular): a placa entra
+      na conhecida de sinal mais forte; o portal do celular acrescenta uma rede
+      sem apagar as outras; Ajustes mostra em qual está.
+- [ ] `RemoteTransport` (`src/net/remote_link.*`): `wss://[HOST]/device` com
+      `WiFiClientSecure` e um cliente WebSocket mínimo (handshake, frames de
+      texto, ping); reconexão com espera crescente.
+- [ ] Endereço remoto em NVS (`rurl`), definido pelo PC (envelope `remote`) ou
+      pelo portal do celular.
+- [ ] Conexão / Ajustes: "remoto: conectado / procurando / sem internet".
+- [ ] Medir flash e RAM livre com TLS ligado (o handshake pede ~40 KB de heap).
+
+### Fase 3: instalação no servidor
+
+- [ ] `install_pc.py --server`: copia os arquivos, registra os hooks
+      (`ensure_hooks`, sem precisar da bandeja), cria o serviço systemd
+      `claude-cyd-bridge` (reinicia sozinho) e mostra o `config.yml` do
+      cloudflared (`[HOST]` -> `http://127.0.0.1:8790`).
+- [ ] `docs/INSTALACAO.md`: seção "Servidor remoto" (túnel, serviço, como
+      apontar a placa para `[HOST]`).
+
+### Fase 4: atualização pela internet
+
+- [ ] Ponte serve `/fw/manifest.json` (versão + sha256 de cada imagem) e
+      `/fw/<imagem>`, só com o token.
+- [ ] Placa mais antiga que o manifesto recebe da ponte um envelope `update`;
+      baixa personagem e firmware por HTTPS para o slot livre (`Update`),
+      confere o sha256, mostra a tela Atualizando e reinicia.
+- [ ] Segurança: o firmware novo só é marcado como bom depois de reconectar
+      à ponte (senão o bootloader volta para o anterior).
+
+### Fase 5: teste de ponta a ponta
+
+- [ ] CYD no hotspot do celular, servidor em outra rede: agentes, Sua vez,
+      Permitir, Pergunta, Métricas e uma atualização de firmware.
+- [ ] Queda de internet e volta: a placa reconecta sozinha.
+- [ ] Atualizar `docs/ARQUITETURA.md` e `docs/PROTOCOLO.md`.

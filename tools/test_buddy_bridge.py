@@ -237,13 +237,14 @@ class TestHelpers(unittest.TestCase):
                          {"t": "info", "wifi": "off"})
 
     def test_transport_order(self):
-        self.assertEqual(bb.transport_order({}), ["usb", "wifi"])
+        self.assertEqual(bb.transport_order({}), ["usb", "wifi", "remote"])
         self.assertEqual(bb.transport_order({"transport": "WiFi"}), ["wifi"])
+        self.assertEqual(bb.transport_order({"transport": "remote"}), ["remote"])
         self.assertEqual(bb.transport_order({"transport": ["wifi", "usb",
                                                            "wifi", "x"]}),
                          ["wifi", "usb"])
         self.assertEqual(bb.transport_order({"transport": "bogus"}),
-                         ["usb", "wifi"])
+                         ["usb", "wifi", "remote"])
 
     def test_split_host(self):
         self.assertEqual(bb.split_host("claude-cyd.local", 8788),
@@ -561,6 +562,141 @@ class TestStreamTransports(unittest.TestCase):
         t = bb.TcpTransport(link)
         self.assertFalse(asyncio.run(t.open()))
         self.assertEqual(self.dev.got, [])
+
+
+class FakeRemoteBoard:
+    """A board on the internet: dials the bridge's WebSocket (masked frames,
+    as a client must), sends {"t":"auth"}, then plays the firmware -- info for
+    hello, a decision for ask -- over text frames."""
+
+    def __init__(self, port, token=FakeDevice.TOKEN, path="/device", decide="allow"):
+        self.got, self.decide = [], decide
+        self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.s.sendall(("GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                        "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        "Sec-WebSocket-Version: 13\r\n\r\n" % path).encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.s.recv(1)
+            if not chunk:
+                break
+            head += chunk
+        self.status = head.split(b" ")[1] if head else b""
+        self.accept = head
+        if self.status == b"101":
+            self.send({"t": "auth", "tok": token})
+            threading.Thread(target=self._serve, daemon=True).start()
+
+    def send(self, obj):
+        data, mask = json.dumps(obj).encode(), b"\x01\x02\x03\x04"
+        self.s.sendall(bytes([0x81, 0x80 | len(data)]) + mask
+                       + bytes(c ^ mask[i % 4] for i, c in enumerate(data)))
+
+    def _recv(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.s.recv(n - len(b))
+            if not c:
+                raise OSError("closed")
+            b += c
+        return b
+
+    def _serve(self):
+        try:
+            while True:
+                b0, b1 = self._recv(2)
+                n = b1 & 0x7F
+                if n == 126:
+                    n = int.from_bytes(self._recv(2), "big")
+                data = self._recv(n)
+                if b0 & 0x0F == 8:
+                    return
+                env = json.loads(data)
+                if env.get("tok") != FakeDevice.TOKEN:
+                    continue
+                self.got.append((env["k"], env.get("d", {})))
+                if env["k"] == "hello":
+                    self.send({"t": "info", "wifi": "up", "ip": "10.1.1.1"})
+                elif env["k"] == "ask":
+                    self.send({"t": "decision", "askId": 1, "decision": self.decide})
+        except (OSError, ValueError):
+            pass
+
+    def kinds(self):
+        return [k for k, _ in self.got]
+
+    def close(self):
+        self.s.close()
+
+
+class TestRemoteTransport(unittest.TestCase):
+    """A board on the internet dials in to the bridge's WebSocket (what the
+    Cloudflare Tunnel publishes), instead of the bridge finding it."""
+    _until = TestStreamTransports._until
+    _req = TestStreamTransports._req
+
+    def setUp(self):
+        for name, val in (("HANDSHAKE_S", 2), ("RETRY_S", 0.2)):
+            p = mock.patch.object(bb, name, val)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _remote(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.rport = s.getsockname()[1]
+        s.close()
+        link = bb.Link(dict(remote_port=self.rport, token=FakeDevice.TOKEN))
+        link.worker = bb.Worker(link, ["remote"])
+        threading.Thread(target=lambda: asyncio.run(link.worker.run()), daemon=True).start()
+        bb.Handler.link = link
+        httpd = bb.ThreadingHTTPServer(("127.0.0.1", 0), bb.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.port = httpd.server_address[1]
+        self._until(lambda: link.remote is not None and link.remote.server is not None)
+        return link
+
+    def _board(self, **kw):
+        b = FakeRemoteBoard(self.rport, **kw)
+        self.addCleanup(b.close)
+        return b
+
+    def test_remote_board_carries_events_and_asks(self):
+        link = self._remote()
+        board = self._board()
+        self.assertEqual(board.status, b"101")
+        self.assertIn(b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", board.accept)  # RFC 6455 example
+        self._until(lambda: link.connected)
+        self.assertEqual(link.transport, "Remoto")
+        self.assertEqual(self._req("POST", "/event", {"running": 1})[0], 202)
+        self._until(lambda: ("event", {"running": 1}) in board.got)
+        self.assertEqual(self._req("POST", "/ask", {"tool": "Bash"})[0], 200)
+        self._until(lambda: self._req("GET", "/decision")[1]["decision"] == "allow")
+        self.assertEqual(self._req("GET", "/")[1]["link"], "Remoto")
+
+    def test_wrong_token_gets_nothing(self):
+        link = self._remote()
+        board = self._board(token="wrong")
+        time.sleep(1)
+        self.assertFalse(link.connected)
+        self.assertEqual(board.got, [])  # not even the hello (it carries the token)
+
+    def test_only_the_device_path_upgrades(self):
+        self._remote()
+        self.assertEqual(self._board(path="/event").status, b"404")
+
+    def test_a_board_that_comes_back_replaces_the_stale_socket(self):
+        link = self._remote()
+        old = self._board()
+        self._until(lambda: link.connected)
+        ev = {"pj": [["a", 1, 1, 0, "lendo"]]}
+        self.assertEqual(self._req("POST", "/event", ev)[0], 202)
+        self._until(lambda: ("event", ev) in old.got)
+        new = self._board()  # the hotspot dropped; the board dialed in again
+        self._until(lambda: ("event", ev) in new.got)  # caught up on the new socket
+        self.assertTrue(link.connected)
 
 
 if __name__ == "__main__":
