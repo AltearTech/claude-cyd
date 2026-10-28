@@ -130,16 +130,20 @@ Arquivos: `src/ui/theme.h`, `src/ui/widgets.h/.cpp`, `src/screens/layout.h/.cpp`
 
 ### Fase 4: demais telas
 
-- [ ] **Ajustes** (`src/screens/settings.cpp`): 2x3 com ícone, rótulo e valor;
-      Brilho com as 4 opções visíveis; DESLIGAR em vermelho; rodapé com WiFi e
-      token.
-- [ ] **Estatísticas** (`src/screens/stats_panel.cpp`): duas colunas com linha
-      pontilhada entre rótulo e valor.
-- [ ] **Conexão sem PC / WiFi pelo celular** (`src/screens/connect.cpp`):
-      Clawd cinza, dois cartões de escolha, passos numerados ao lado do QR.
-- [ ] **Atualizando** (`connect.cpp`, `renderUpdating`): percentual grande, 25
-      segmentos, "NÃO DESLIGUE A PLACA" em âmbar.
-- [ ] **Dormindo**: Clawd cinza de olhos fechados, Zz, "toque para acordar".
+A maior parte destas telas já estava perto do mockup; mudou só o que faltava.
+
+- [x] **Ajustes** (`src/screens/settings.cpp`): ponto verde antes do "WiFi
+      <ip>" do rodapé. Ícones nas células ficam de fora: "Estatísticas" em
+      VT25 já ocupa a célula de 151 px; Desligar já era vermelho.
+- [x] **Estatísticas** (`src/screens/stats_panel.cpp`): pontilhado entre rótulo
+      e valor, redesenhado a cada atualização da célula.
+- [x] **Conexão sem PC** (`src/screens/connect.cpp`): o cartão do WiFi com borda
+      laranja dupla (o caminho a seguir), o do cabo continua cinza. Os passos
+      do WiFi (2/2) já eram numerados: sem mudança.
+- [x] **Atualizando** (`renderUpdating`): 25 segmentos no lugar da barra cheia,
+      "não desligue a placa" em âmbar.
+- [x] **Dormindo**: já é o GIF do Clawd dormindo com DORMINDO em cima; o rótulo
+      passa de `C_DIM` a `C_MUTED` (texto essencial pede o contraste maior).
 
 ### Lançamento (1.4.0)
 

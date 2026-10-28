@@ -72,8 +72,11 @@ void renderSettings() {
     snprintf(info, sizeof(info), "WiFi conectando...");
   else
     snprintf(info, sizeof(info), "token %s", s.token.c_str());
-  ui::gtextClamp(info, W / 2, ui::capMid(&VT25, land ? 216 : 302), &VT25, C_MUTED,
-                 C_BG, C_BASELINE, W - 16);
+  int cy = land ? 216 : 302;
+  ui::gtextClamp(info, W / 2, ui::capMid(&VT25, cy), &VT25, C_MUTED, C_BG, C_BASELINE,
+                 W - 16);
+  if (s.wifi == "up") // a green dot before it: linked
+    t.fillRect(W / 2 - min(ui::textW(info, &VT25), W - 16) / 2 - 10, cy - 3, 6, 6, C_OK);
 }
 
 } // namespace screens

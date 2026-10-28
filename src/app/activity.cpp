@@ -73,7 +73,7 @@ uint16_t stateColor(const char *st) {
   if (!strcmp(st, "celebrate")) return C_CORAL;
   if (!strcmp(st, "heart")) return 0xFB56;        // pink
   if (!strcmp(st, "idle")) return C_TEXT;        // connected, ready
-  return C_DIM;                                  // asleep
+  return C_MUTED;                                // asleep (C_DIM is for hints only)
 }
 
 const char *stateLabel(const char *st) {

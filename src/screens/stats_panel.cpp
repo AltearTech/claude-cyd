@@ -48,6 +48,12 @@ void renderStats(bool full) {
                  COL_R[col], y + base, f, first ? C_CORAL : C_TEXT, C_BG, R_BASELINE,
                  vw);
     ui::gtext(k, COL_X[col], y + base, f, C_MUTED, C_BG, L_BASELINE);
+    // a dotted leader from the label to the value, redrawn after each blit
+    // (the cell repaint clears the dots inside it)
+    int from = COL_X[col] + ui::textW(k, f) + 4;
+    int to = COL_R[col] - min(ui::textW(v.c_str(), f), vw) - 4;
+    for (int x = from; x < to; x += 4)
+      t.fillRect(x, y + base - 1, 2, 1, C_EDGE);
     first = false;
     y += dy;
   };

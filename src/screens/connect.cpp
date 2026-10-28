@@ -67,11 +67,13 @@ static void stepBox(int x, int y, int state) {
     t.fillRect(x + 5, y + 5, 6, 6, C_CORAL);
 }
 
-// a choice button: icon, Silkscreen title, grey line, ">"
+// a choice button: icon, Silkscreen title, grey line, ">"; a 2 px orange rim
+// (it is the way to go, next to the cable hint)
 static void option(const ui::Rect &r, void (*icon)(int, int, uint16_t),
                    const char *title, const char *sub) {
   TFT_eSPI &t = ui::tft();
-  ui::drawPanel(t, r.x, r.y, r.w, r.h, 8, C_BG, C_BTN);
+  ui::drawPanel(t, r.x, r.y, r.w, r.h, 8, C_BG, C_CORAL);
+  t.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 7, C_CORAL);
   int top = r.y + r.h / 3 + 1, bot = r.y + r.h * 2 / 3 + 1; // the two lines (64 px: 22, 44)
   icon(r.x + 12, r.y + (r.h - 18) / 2, C_CORAL);
   ui::gtext(title, r.x + 44, ui::capMid(&Silk16, top), &Silk16, C_TEXT, C_BG,
@@ -276,26 +278,27 @@ void renderConnect(const ConnView &v, bool full) {
 
 void renderUpdating(const char *what, int pct) {
   static const char *shown = nullptr; // the part on screen: a new one repaints all
+  static int lit = -1;                // segments lit on screen
   if (pct < 0) {
     shown = nullptr;
     return;
   }
   TFT_eSPI &t = ui::tft();
   int W = t.width(), H = t.height(), cy = H / 2;
-  int bx = 20, bw = W - 40, by = cy + 22, bh = 16;
+  int bx = 20, bw = W - 40, by = cy + 22, bh = 14, segs = 25;
   if (what != shown) {
     shown = what;
+    lit = -1;
     t.fillScreen(C_BG);
     ui::drawMascot(t, W / 2 - 30, cy - 92, 5, C_CORAL);
     ui::gtext("Atualizando", W / 2, ui::capMid(&Silk24, cy - 22), &Silk24, C_CORAL,
               C_BG, C_BASELINE);
     line((String(what) + " pelo WiFi").c_str(), cy + 4, C_TEXT);
-    ui::drawPanel(t, bx, by, bw, bh, 4, C_BG, C_EDGE);
-    line("não desligue a placa", H - 22, C_MUTED);
+    line("não desligue a placa", H - 22, C_AMBER);
   }
-  int fw = (bw - 6) * pct / 100;
-  if (fw > 0)
-    t.fillRect(bx + 3, by + 3, fw, bh - 6, C_CORAL);
+  int on = pct * segs / 100;
+  ui::segBar(t, bx, by, bw, bh, segs, on, C_CORAL, lit, 3);
+  lit = on;
   char b[8];
   snprintf(b, sizeof(b), "%d%%", pct);
   ui::blitText(W / 2 - 30, by + bh + 4, 60, 22, b, W / 2,
