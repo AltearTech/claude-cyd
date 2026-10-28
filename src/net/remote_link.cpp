@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <esp_random.h>
 #include <mbedtls/base64.h>
+#include <time.h>
 
 namespace net {
 
@@ -10,6 +11,20 @@ namespace net {
                                  // every ~30 s): the link is dead, dial again
 #define REMOTE_BACKOFF_MAX 60000UL
 #define DIAL_TIMEOUT_S 10
+// TLS checks the certificate's dates and the board has no clock: until SNTP
+// sets it (it boots in 1970) every certificate reads "not yet valid"
+#define CLOCK_VALID 1735689600L // 2025-01-01
+
+static bool clockSet() {
+  static bool asked = false;
+  if (time(nullptr) > CLOCK_VALID)
+    return true;
+  if (!asked) { // UTC is enough: only the certificate dates need it
+    configTime(0, 0, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+    asked = true;
+  }
+  return false;
+}
 
 void RemoteTransport::begin() {
   char url[128];
@@ -92,8 +107,11 @@ bool RemoteTransport::dial() {
   } else {
     c_ = &plain_;
   }
-  if (!c_->connect(host_, port_))
+  if (!c_->connect(host_, port_)) {
+    int e = secure_ ? tls_.lastError(nullptr, 0) : 0;
+    snprintf(err_, sizeof(err_), "%s %d", secure_ ? "tls" : "tcp", e);
     return false;
+  }
   // the upgrade: a fresh random key; the TLS certificate already proved the
   // server, so the status line is enough
   uint8_t raw[16];
@@ -108,8 +126,11 @@ bool RemoteTransport::dial() {
                    "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
                    "Sec-WebSocket-Version: 13\r\n\r\n",
                    path_, host_, key);
-  if (n <= 0 || n >= (int)sizeof(req) || c_->write((const uint8_t *)req, n) != (size_t)n)
+  if (n <= 0 || n >= (int)sizeof(req) || c_->write((const uint8_t *)req, n) != (size_t)n) {
+    strlcpy(err_, "write", sizeof(err_));
     return false;
+  }
+  strlcpy(err_, "upgrade", sizeof(err_)); // cleared once the auth frame is out
   char line[96];
   size_t ln = 0;
   bool status = false, first = true;
@@ -137,8 +158,10 @@ bool RemoteTransport::dial() {
       char auth[96];
       int an = snprintf(auth, sizeof(auth), "{\"t\":\"auth\",\"tok\":\"%s\"}",
                         hub.state().token.c_str());
-      return an > 0 && an < (int)sizeof(auth) &&
-             sendFrame(1, (const uint8_t *)auth, an);
+      bool ok = an > 0 && an < (int)sizeof(auth) && sendFrame(1, (const uint8_t *)auth, an);
+      if (ok)
+        err_[0] = 0;
+      return ok;
     }
     ln = 0;
   }
@@ -227,7 +250,8 @@ void RemoteTransport::loop(uint32_t now) {
     return;
   }
   if (phase_ == FAILED) {
-    Serial.printf("[remote] dial failed (next in %lu s)\n", backoff_ / 1000);
+    hub.state().remoteErr = err_;
+    Serial.printf("[remote] dial failed: %s (next in %lu s)\n", err_, backoff_ / 1000);
     drop(now);
     return;
   }
@@ -236,12 +260,17 @@ void RemoteTransport::loop(uint32_t now) {
     rxN_ = 0;
     lastRx_ = now;
     backoff_ = 2000;
+    hub.state().remoteErr = "";
     Serial.println("[remote] online");
     return;
   }
   if (phase_ == IDLE) {
     if ((int32_t)(now - nextTry_) < 0)
       return;
+    if (secure_ && !clockSet()) {
+      hub.state().remoteErr = "hora";
+      return;
+    }
     phase_ = DIALING; // mbedTLS wants a deep stack
     if (xTaskCreatePinnedToCore(dialTask, "rdial", 12288, this, 1, nullptr, 0) != pdPASS) {
       phase_ = FAILED;

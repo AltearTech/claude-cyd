@@ -37,6 +37,7 @@ struct AppState {
   String ssid;             // the network it is on while "up"
   String remote = "off";   // internet link: "off" / "connecting" / "linked"
                            // (dialed, the server not talking yet) / "up"
+  String remoteErr;        // why the last dial failed (diagnostics)
   uint32_t netSeq = 0;     // bumps when links / WiFi change (screens repaint)
   uint32_t loopMax = 0;    // slowest loop pass (ms) since the last info message
   uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing

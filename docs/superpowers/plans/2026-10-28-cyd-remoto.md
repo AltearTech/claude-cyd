@@ -92,8 +92,17 @@ CYD (WiFi de casa ou hotspot 4G)
       155 KB de RAM livre com o remoto desligado. Se a Fase 4 não couber,
       mudar a tabela de partições (LittleFS de 0x150000 para 0x120000, os dois
       slots de app para 0x168000; a primeira atualização volta a pedir o cabo).
-- [ ] Teste de ponta a ponta com a placa de verdade: precisa do `cloudflared`
-      (túnel temporário `trycloudflare.com` ou o definitivo da Fase 3).
+- [x] Teste de ponta a ponta com a placa de verdade, por um túnel temporário
+      (`cloudflared tunnel --url http://127.0.0.1:8790`, `*.trycloudflare.com`):
+      TLS conferido (Google Trust Services WE1 -> GTS Root R4), upgrade, token,
+      `link: Remoto`, `rem: up`, um Permitir entregue pelo túnel.
+- [x] A placa acerta a hora por SNTP antes de discar: sem relógio ela acha que
+      é 1970 e todo certificado parece "ainda não válido".
+- [x] Diagnóstico: `rerr` no info diz onde a última discagem falhou (`hora`,
+      `tls <código>`, `upgrade`); `tls 0` = o nome não resolveu.
+- Medido com o remoto ligado: flash **98,7%** (o SNTP custou ~16 KB; sobram
+      17 KB), RAM livre 109 KB, maior bloco **45 KB** (o TLS segura os seus
+      buffers). A Fase 4 quase certamente pede a mudança de partições acima.
 
 ### Fase 3: instalação no servidor
 

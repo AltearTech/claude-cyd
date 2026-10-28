@@ -254,11 +254,11 @@ void Hub::sendInfo(Transport *to) {
   snprintf(j, sizeof(j),
            "{\"t\":\"info\",\"name\":\"claude-cyd\",\"ver\":\"%s\",\"mac\":\"%s\","
            "\"rot\":%u,\"batt\":%u,\"ota\":%u,\"links\":\"%s\",\"wifi\":\"%s\","
-           "\"ip\":\"%s\",\"rem\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
+           "\"ip\":\"%s\",\"rem\":\"%s\",\"rerr\":\"%s\",\"heap\":%u,\"maxa\":%u,\"lmax\":%u}",
            FW_VERSION, mac, (unsigned)g_state.rot, (unsigned)g_state.batt,
            (unsigned)ota::available(), g_state.links.c_str(),
            g_state.wifi.c_str(), g_state.ip.c_str(), g_state.remote.c_str(),
-           (unsigned)ESP.getFreeHeap(),
+           g_state.remoteErr.c_str(), (unsigned)ESP.getFreeHeap(),
            (unsigned)ESP.getMaxAllocHeap(), (unsigned)g_state.loopMax);
   g_state.loopMax = 0;
   if (to)

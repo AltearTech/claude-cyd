@@ -49,6 +49,7 @@ private:
   bool secure_ = true, configured_ = false;
   volatile Phase phase_ = IDLE;
   uint32_t nextTry_ = 0, backoff_ = 2000, lastRx_ = 0, lastSeen_ = 0;
+  char err_[24] = ""; // why the last dial failed ("rerr" in the info)
   uint8_t rx_[ENVELOPE_MAX + 16];
   size_t rxN_ = 0;
 };
