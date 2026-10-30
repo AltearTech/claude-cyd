@@ -4,7 +4,6 @@
 
 namespace screens {
 
-ui::Rect denyBtn, approveBtn;
 ui::Rect optBtns[4], termBtn, okBtn;
 ui::Rect ackBtn;
 ui::Rect setBtns[6];
@@ -15,10 +14,8 @@ void computeButtons(TFT_eSPI &t) {
   termBtn = {m, H - 40 - 4, half, 40};
   okBtn = {m + half + m, termBtn.y, half, 40};
   if (ui::landscape()) {
-    denyBtn = {m, H - 50 - 4, half, 50};
-    approveBtn = {m + half + m, denyBtn.y, half, 50};
     // a 2 x 2 grid of 44 px options, 4 px apart, ending at 190 above the 40 px
-    // Terminal / OK bar; ask.cpp moves a single row down
+    // Entendi bar; ask.cpp moves a single row down
     for (int i = 0; i < 4; i++)
       optBtns[i] = {m + (i % 2) * (half + m), 98 + (i / 2) * 48, half, 44};
     // a 2 x 3 grid, by action index (see layout.h): Quiet | Brightness on
@@ -29,9 +26,6 @@ void computeButtons(TFT_eSPI &t) {
     ackBtn = {m, H - 48 - 4, W - 2 * m, 48}; // the whole width, at the bottom
     return;
   }
-  // full width, Permitir on top and the bigger one, Negar at the very bottom
-  denyBtn = {m, H - 44 - 6, W - 2 * m, 44};
-  approveBtn = {m, denyBtn.y - 4 - 48, W - 2 * m, 48};
   // full-width options of 40 px, 4 px apart, ending at 270 above the bar;
   // ask.cpp moves them down when a question has fewer
   for (int i = 0; i < 4; i++)

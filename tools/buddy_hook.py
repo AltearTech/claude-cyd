@@ -4,8 +4,9 @@
 Reads the hook event JSON on stdin and pushes a status + usage snapshot to the
 local bridge (buddy_bridge.py, spawned on demand), which relays it to the
 CYD over the USB cable or WiFi. The device is a passive stats dashboard (the orange
-Clawd mascot reacts to what Claude is doing); status events are non-blocking
-and never affect Claude's own permission flow.
+Clawd mascot reacts to what Claude is doing); events are non-blocking and never
+affect Claude's own permission flow -- permission prompts and questions show on
+the device as notices, answered in Claude.
 
 Per event it sends: current activity, project name, and today's usage rollup
 (tokens, all-time tokens, tool calls, assistant turns, session count).
@@ -449,15 +450,6 @@ def _post_event(host, tok, payload, spawn):
         raise
 
 
-def _ask_decision(host, tok, tool, spawn, timeout=26, detail=""):
-    """Show an Allow/Deny prompt on the device, then poll the bridge for the
-    tap. Returns "allow"/"deny", or "" on timeout/unreachable so the caller
-    FAILS OPEN to Claude's normal permission prompt."""
-    payload = dict({"tool": tool}, **({"c": detail} if detail else {}))
-    d = _ask(host, tok, payload, spawn, timeout).get("decision", "")
-    return d if d in ("allow", "deny") else ""
-
-
 def _ask_detail(tool_input):
     """The one line of a tool call worth reading before allowing it (the
     command, file or URL), cut to what the device's command box holds."""
@@ -482,78 +474,50 @@ def _screen_text(s, n):
     return " ".join("".join(out).split())[:n]
 
 
-def _answer_questions(host, tok, questions, spawn, timeout=120, project=""):
-    """Ask each AskUserQuestion question on the device, one prompt at a time,
-    with the asking project's name. Returns the tool's `answers` ({question:
-    chosen label(s)}), or None as soon as one isn't answered there (Terminal
-    tap / timeout / no device), so the whole prompt falls back to Claude's own
-    picker."""
-    answers = {}
-    for i, q in enumerate(questions):
-        opts = [str(o.get("label", "")) for o in q.get("options", [])][:4]
-        head = _screen_text(q.get("header"), 16)
-        if len(questions) > 1:
-            # the device's header note shows ~10 chars: keep the step, cut the chip
-            step = "%d/%d" % (i + 1, len(questions))
-            head = ("%s %s" % (head[:9 - len(step)], step)).strip()
-        # the device pages a long question in smaller type, so send it whole
-        prompt = {"q": _screen_text(q.get("question"), 600), "h": head,
-                  "o": [_screen_text(o, 40) for o in opts],
-                  "m": bool(q.get("multiSelect")), "p": project}
-        # accents travel as é escapes (6 B each): shorten the labels to what
-        # their button shows (~18 chars), then the question, then the labels
-        # again, until the envelope fits the device's line (the full text is
-        # still in the terminal).
-        while len(json.dumps(prompt)) > PAYLOAD_MAX:
-            longest = max(map(len, prompt["o"]), default=0)
-            if longest > 20 or (longest > 8 and len(prompt["q"]) <= 20):
-                cut = 20 if longest > 20 else 8
-                prompt["o"] = [o[:-4] if len(o) > cut else o for o in prompt["o"]]
-            elif len(prompt["q"]) > 20:
-                prompt["q"] = prompt["q"][:-10]
-            else:
-                break
-        r = _ask(host, tok, prompt, spawn, timeout)
-        pick = r.get("pick", 0) if r.get("decision") == "answer" else 0
-        chosen = [o for j, o in enumerate(opts)
-                  if isinstance(pick, int) and pick >> j & 1]
-        if not chosen:
-            return None
-        answers[str(q.get("question", ""))] = ", ".join(chosen)
-    return answers
+def _question_prompt(questions, project=""):
+    """The notice for an AskUserQuestion: its first question with the asking
+    project's name, the options to read, and "1/N" when more follow."""
+    q = questions[0]
+    head = _screen_text(q.get("header"), 16)
+    if len(questions) > 1:
+        # the device's header note shows ~10 chars: keep the step, cut the chip
+        step = "1/%d" % len(questions)
+        head = ("%s %s" % (head[:9 - len(step)], step)).strip()
+    # the device pages a long question in smaller type, so send it whole
+    prompt = {"q": _screen_text(q.get("question"), 600), "h": head,
+              "o": [_screen_text(o.get("label", ""), 40)
+                    for o in q.get("options", [])][:4], "p": project}
+    # accents travel as \u00e9 escapes (6 B each): shorten the labels to what
+    # their card shows (~18 chars), then the question, then the labels again,
+    # until the envelope fits the device's line (the full text is in Claude).
+    while len(json.dumps(prompt)) > PAYLOAD_MAX:
+        longest = max(map(len, prompt["o"]), default=0)
+        if longest > 20 or (longest > 8 and len(prompt["q"]) <= 20):
+            cut = 20 if longest > 20 else 8
+            prompt["o"] = [o[:-4] if len(o) > cut else o for o in prompt["o"]]
+        elif len(prompt["q"]) > 20:
+            prompt["q"] = prompt["q"][:-10]
+        else:
+            break
+    return prompt
 
 
-def _ask(host, tok, payload, spawn, timeout):
-    """Put a prompt on the device ("ask" envelope), then poll the bridge for
-    the tap. Returns the bridge's decision ({"decision": ..., "pick": ...}),
-    or {} on timeout/unreachable."""
+def _notify(host, tok, payload, spawn):
+    """Put a permission prompt / question on the device as a notice ("ask"
+    envelope) and return at once: it is answered in Claude, which shows it
+    too. True once the bridge delivered it."""
     body = json.dumps(payload).encode("utf-8")
     for attempt in (0, 1):
         try:
             status, _ = _http("POST", host, "/ask", tok, body, timeout=4)
+            return status == 200
         except ConnectionRefusedError:
             if attempt == 0 and spawn:
                 _spawn_bridge()
-                time.sleep(1.5)  # bridge boots fast; its link races the poll
-                continue
-            return {}  # no bridge -> normal prompt
+                time.sleep(1.5)  # bridge boots fast; its link races this retry
         except Exception:
-            return {}
-        if status != 200:
-            # device not connected (502) / another prompt pending (409)
-            return {}
-        break
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            status, raw = _http("GET", host, "/decision", tok, timeout=3)
-            r = json.loads(raw.decode("utf-8"))
-            if status == 200 and r.get("decision"):
-                return r
-        except Exception:
-            pass
-        time.sleep(0.4)
-    return {}
+            return False
+    return False
 
 
 def _project(data):
@@ -833,39 +797,20 @@ def main():
     except Exception:
         return 0  # not configured -> do nothing
 
-    # AskUserQuestion answered on the device: registered as a SYNCHRONOUS
-    # PreToolUse hook (`buddy_hook.py ask`, matcher AskUserQuestion). The picked
-    # labels go back as updatedInput.answers, so Claude skips its own picker;
-    # no answer -> no output -> the normal picker (fail open, like approvals).
+    # A question (`buddy_hook.py ask`, a PreToolUse hook matched to
+    # AskUserQuestion) or a permission prompt (PermissionRequest) shows on the
+    # device as a notice; nothing is printed, so Claude shows its own prompt at
+    # once and the answer is given there. `ts` lets the device close the
+    # notice when a later event shows Claude moved on.
     if sys.argv[1:2] == ["ask"]:
-        ti = data.get("tool_input") or {}
-        qs = ti.get("questions") or []
+        qs = (data.get("tool_input") or {}).get("questions") or []
         if evt == "PreToolUse" and data.get("tool_name") == "AskUserQuestion" and qs:
-            answers = _answer_questions(host, tok, qs, spawn, project=_project(data))
-            if answers:
-                print(json.dumps({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
-                    "updatedInput": dict(ti, answers=answers),
-                }}))
+            prompt = _question_prompt(qs, _project(data))
+            _notify(host, tok, dict(prompt, tool="AskUserQuestion", ts=ev_ts), spawn)
         return 0
-
-    # PermissionRequest: synchronous on-device approval. Output the user's tap as
-    # a permission decision; fail OPEN (no output -> normal prompt) on timeout or
-    # an unreachable device. Skips the stats/animation path below.
     if evt == "PermissionRequest":
-        d = _ask_decision(host, tok, data.get("tool_name", "this tool"), spawn,
-                          detail=_ask_detail(data.get("tool_input")))
-        if d:
-            # PermissionRequest contract: decision.behavior is "allow"|"block".
-            print(json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PermissionRequest",
-                "decision": {
-                    "behavior": "allow" if d == "allow" else "block",
-                    "message": ("Approved" if d == "allow" else "Denied") +
-                               " on the Claude Buddy device",
-                },
-            }}))
+        _notify(host, tok, {"tool": str(data.get("tool_name", "this tool"))[:32],
+                            "c": _ask_detail(data.get("tool_input")), "ts": ev_ts}, spawn)
         return 0
 
     extra = {"project": _project(data)}
@@ -931,7 +876,9 @@ def main():
         # so it needs no clock/NTP/timezone of its own (PC stays source of truth)
         payload = dict(extra, total=total, running=running, msg=msg[:24],
                        waiting=waiting, burst=burst, agents=agents, ts=ev_ts,
-                       date=time.strftime("%Y-%m-%d", time.localtime()))
+                       ev=evt, date=time.strftime("%Y-%m-%d", time.localtime()))
+        if evt in ("PreToolUse", "PostToolUse"):
+            payload["tl"] = str(data.get("tool_name", ""))[:32]  # closes its notice
         if bud:
             payload["budget"] = bud
         subs = None

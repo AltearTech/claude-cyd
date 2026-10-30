@@ -31,11 +31,12 @@ Claude Code (PC) ──hook──▶ buddy_hook.py ──HTTP (localhost)──�
   **exits by itself after 10 minutes without events** — no autostart entry,
   no standing drain.
 - **Device (firmware).** Every link carries the same messages: JSON envelopes
-  `{"k":"event"|"ask"|…,"tok":…,"d":{…}}` in, `{"t":"decision"|"info",…}` out.
+  `{"k":"event"|"ask"|…,"tok":…,"d":{…}}` in, `{"t":"info"|"open",…}` out.
   One hub on the device checks the token and applies them, whichever link they
   came from. It renders the Clawd GIF pack from on-board flash (LittleFS).
-  By default it's purely a display; an **optional** opt-in adds on-device
-  *tap-to-approve* for a pending tool call (see [tools/HOOKS.md](../tools/HOOKS.md)).
+  It's purely a display; **optional** hooks add a notice of Claude's
+  permission prompts and questions, answered in Claude (see
+  [tools/HOOKS.md](../tools/HOOKS.md)).
 
 The device is the source of truth for its own auth token; the PC just needs a
 copy of it (see [setup](#first-time-setup)) — no pairing, no bonding.

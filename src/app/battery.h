@@ -17,14 +17,18 @@ namespace battery {
 // 0 = none, the default) and whether the USB data link is up (then the cable
 // powers the board and charges the cell). No cell, or on the cable: the top
 // bar shows "USB" instead of a level, and the gauge counts up while charging.
+// "batt" 2: a cell AND the charger's 5 V wired to IO35 through a 100k/100k
+// divider (docs/INSTALACAO.md) -- a dumb charger then reads as charging too.
 
 void begin(hal::Storage &storage); // restore used-mAh; learn/refill on boot
 void tick(uint32_t now, bool screenOn, int brightPct); // integrate, ~10 s
 void setWifi(bool on); // the WiFi radio is on: add its draw to the model
-void setHasBattery(bool on); // the PC says a cell is fitted (kept in NVS)
+void setMode(int mode); // NVS "batt" from the PC: 0 none, 1 cell, 2 cell + IO35
+int mode();
 bool hasBattery();
 void setOnUsb(bool on); // the USB data link is up
 bool onCable();         // no cell, or the USB link is up: show "USB"
+bool charging();        // a charger on IO35 (mode 2) and no USB link
 int percent();                                         // 0..100
 float hoursLeft(bool screenOn, int brightPct);         // at the present draw
 void noteDeepSleep();  // stamp the RTC clock; call just before deep sleep

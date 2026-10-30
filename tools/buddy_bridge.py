@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """On-demand bridge: Claude Code hooks -> CYD buddy over USB or WiFi.
 
-buddy_hook.py POSTs a small HTTP surface (POST /event, POST /ask,
-GET /decision, GET /) to 127.0.0.1, and this bridge relays it to the device
-over whichever link is available -- the USB cable, the LAN, or the internet:
+buddy_hook.py POSTs a small HTTP surface (POST /event, POST /ask, GET /) to
+127.0.0.1, and this bridge relays it to the device over whichever link is
+available -- the USB cable, the LAN, or the internet:
 a board on a phone's hotspot dials in to a WebSocket on 127.0.0.1:8790
 (/device), which a Cloudflare Tunnel publishes (docs/superpowers/plans/
 2026-10-28-cyd-remoto.md). All of them carry the same messages: host->device envelopes
-{"k":kind,"tok":token,"d":{...}} and device->host JSON {"t":"decision"|
-"info",...}; only the framing differs (docs/DESIGN.md §3).
+{"k":kind,"tok":token,"d":{...}} and device->host JSON {"t":"info"|"open"|
+"view",...}; only the framing differs (docs/DESIGN.md §3).
 
 It is spawned by the hook on demand (connection refused -> spawn), uses its
 listening port as the single-instance lock, and exits on its own after
@@ -44,15 +44,13 @@ USB_VIDS = {0x1A86, 0x10C4, 0x0403, 0x303A}
 
 IDLE_EXIT_S = 600     # no HTTP request this long -> exit (Claude idle)
 SCAN_WINDOW_S = 90    # connect attempts after start/disconnect, then dormant
-DORMANT_GAP_S = 300   # minimum gap between dormant attempts
+DORMANT_GAP_S = 20    # minimum gap between dormant attempts (a LAN try costs
+                      # ~nothing; 5 min left a CYD that joined late unseen)
 RETRY_S = 5           # gap between attempts while not dormant
 PING_S = 30           # stream links: keepalive (the device counts them "up"
                       # for 90 s after the last envelope)
 HANDSHAKE_S = 6       # stream links: wait this long for the device's info
                       # reply (covers a boot if opening the port reset it)
-ASK_HOLD_S = 30       # an unanswered prompt blocks new ones this long (>= the
-                      # hook's ~26 s decision poll + its 4 s /ask POST)
-ASK_Q_HOLD_S = 125    # same for an AskUserQuestion prompt (hook polls 120 s)
 USAGE_ASK_S = 180     # plan limits (/usage) asked of Claude Code this often
 USAGE_SEND_S = 60     # ... and re-sent this often (a rebooted device catches up)
 REMOTE_PORT = 8790    # remote boards dial in here (127.0.0.1, behind the tunnel)
@@ -66,7 +64,7 @@ FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buddy_firmwar
 # POST path -> envelope kind, key and its values (rot: 1 deitada, 0 em pé,
 # 3 / 2 the same upside down -- the TFT rotation)
 BOARD_SETTINGS = {"/orient": ("orient", "rot", (0, 1, 2, 3)),
-                  "/battery": ("batt", "batt", (0, 1))}
+                  "/battery": ("batt", "batt", (0, 1, 2))}  # 2: + the charger on IO35
 ORIENTATIONS = {"deitada": 1, "em-pe": 0, "deitada-invertida": 3, "em-pe-invertida": 2}
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
@@ -290,72 +288,6 @@ class LatestSlot:
         return item
 
 
-class DecisionStore:
-    """Latest allow/deny/answer pushed by the device (an answer carries the
-    picked options as a bitmask); cleared on each new /ask."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._decision = ""
-        self._pick = 0
-
-    def clear(self):
-        with self._lock:
-            self._decision = ""
-            self._pick = 0
-
-    def set(self, d, pick=0):
-        if d in ("allow", "deny", "answer"):
-            with self._lock:
-                self._decision = d
-                self._pick = pick if isinstance(pick, int) else 0
-
-    def set_from_notify(self, data):
-        try:
-            obj = json.loads(bytes(data).decode("utf-8"))
-            self.set(obj.get("decision", ""), obj.get("pick", 0))
-        except Exception:
-            pass
-
-    def get(self):
-        with self._lock:
-            return self._decision
-
-    def pick(self):
-        with self._lock:
-            return self._pick
-
-
-class AskGate:
-    """One on-device prompt at a time. The device shows a single Allow/Deny
-    and the decision slot above is unkeyed, so a second concurrent /ask would
-    replace the first prompt and the one tap would answer BOTH polling hooks
-    -- approving a tool call the user never saw. A second ask while one is in
-    flight is refused instead, so that hook fails open to Claude's own prompt.
-    The gate reopens when the answer is read, the ask fails, or ASK_HOLD_S
-    passes (the first hook gave up or died)."""
-
-    def __init__(self, hold_s=ASK_HOLD_S, clock=time.monotonic):
-        self._lock = threading.Lock()
-        self._since = None
-        self._hold = hold_s
-        self._cur = hold_s  # hold of the prompt in flight (questions run longer)
-        self._clock = clock
-
-    def try_begin(self, hold_s=None):
-        with self._lock:
-            now = self._clock()
-            if self._since is not None and now - self._since < self._cur:
-                return False
-            self._since = now
-            self._cur = self._hold if hold_s is None else hold_s
-            return True
-
-    def end(self):
-        with self._lock:
-            self._since = None
-
-
 class Link:
     """State shared between the HTTP threads and the transport worker."""
 
@@ -363,8 +295,6 @@ class Link:
         self.cfg = cfg if cfg is not None else {}
         self.token = self.cfg.get("token", "")
         self.slot = LatestSlot()
-        self.decisions = DecisionStore()
-        self.asks = AskGate()
         self.connected = False
         self.transport = ""  # "USB" / "WiFi" / "Remoto" while connected
         self.remote = None   # RemoteHub while "remote" is a transport
@@ -420,8 +350,6 @@ class Link:
             if self.cfg.get("open_sessions", True) is not False:
                 threading.Thread(target=open_project, args=(str(obj.get("p", "")),),
                                  daemon=True).start()
-        elif "decision" in obj:  # {"t":"decision",...} (older firmware: no t)
-            self.decisions.set(obj.get("decision"), obj.get("pick", 0))
 
 
 def _remember_ip(ip):
@@ -1158,16 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.link.touch()
-        if self.path == "/decision":
-            d = self.link.decisions.get()
-            if d:
-                self.link.asks.end()  # answered: the next prompt may go
-            out = {"decision": d}
-            if d == "answer":
-                out["pick"] = self.link.decisions.pick()
-            self._send(200, out)
-        else:
-            self._send(200, {"ok": True, "connected": self.link.connected,
+        self._send(200, {"ok": True, "connected": self.link.connected,
                              "link": self.link.transport,
                              "device": self.link.info})
 
@@ -1197,19 +1116,13 @@ class Handler(BaseHTTPRequestHandler):
             self.link.push_subs()
             self._send(200, {"ok": True})
         elif self.path == "/ask":
-            # Synchronous-ish: the hook is blocking on this, so confirm the
-            # write actually landed (or fail fast so the hook fails open).
-            if not self.link.asks.try_begin(ASK_Q_HOLD_S if "q" in body else None):
-                self._send(409, {"ok": False, "error": "a prompt is pending"})
-                return
-            self.link.decisions.clear()
+            # a permission prompt / question shown as a notice on the device
+            # (answered in Claude); a newer one simply replaces it
             if not self.link.connected:
-                self.link.asks.end()
                 self._send(502, {"ok": False, "error": "device not connected"})
             elif self._deliver(make_envelope("ask", tok, body)):
                 self._send(200, {"ok": True})
             else:
-                self.link.asks.end()
                 self._send(502, {"ok": False, "error": "write failed"})
         elif self.path == "/wifi":
             self._wifi(tok, body)
@@ -1218,7 +1131,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path in BOARD_SETTINGS:
             # the tray app's board settings, kept in the device's NVS:
             # /orient {"rot": 1 deitada | 0 em pé | 3 / 2 upside down} (it
-            # restarts into it), /battery {"batt": 1 tem bateria | 0 só no cabo}
+            # restarts into it), /battery {"batt": 1 tem bateria | 2 e o fio do carregador | 0 só no cabo}
             kind, key, values = BOARD_SETTINGS[self.path]
             v = body.get(key)
             if not (isinstance(v, int) and not isinstance(v, bool) and v in values):

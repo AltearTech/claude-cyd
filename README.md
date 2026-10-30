@@ -1,8 +1,8 @@
 # Claude CYD
 
 Um painel físico para o **Claude Code** numa *Cheap Yellow Display* (ESP32-2432S028R):
-a tela mostra o que cada agente está fazendo, deixa responder às perguntas do Claude e
-aprovar ferramentas pelo toque, e acompanha os limites de uso do plano. No Windows, um
+a tela mostra o que cada agente está fazendo, avisa quando o Claude pergunta algo ou pede
+permissão, e acompanha os limites de uso do plano. No Windows, um
 app na bandeja (o *companion*) mantém a ligação com a placa, mostra os dados dela e
 instala, atualiza ou reinstala o sistema em placas novas.
 
@@ -17,10 +17,10 @@ o companion para Windows.
 | **Agentes**: um quadrado por projeto, cada um na sua cor, com o Clawd animado enquanto trabalha e um "!" quando é a sua vez; tocar abre os **Subagentes** dele | Ícone do Clawd: laranja (conectada) ou cinza (procurando) |
 | **Subagentes**: as sessões do projeto e os subagentes de cada uma (mesma cor = mesma demanda); tocar abre as **Execuções** (as últimas ferramentas, rodando / ok / erro) e *Abrir no PC* traz a sessão no app do Claude | |
 | **Projeto**: estado, sessões e subagentes, tokens de hoje e dos últimos 7 dias, ações, turnos e tempo | Janela com os dados da placa: MAC, versão, orientação, WiFi/IP, RAM |
-| **Pergunta** (AskUserQuestion): o nome do projeto, a pergunta inteira (a fonte diminui ou ganha uma página própria) e as opções | Tela **deitada ou em pé**, trocada pelo PC |
-| **Permitir ferramenta**: Negar / Permitir | Conexão: automática, só cabo USB ou só WiFi |
+| **Pergunta** (AskUserQuestion), como aviso: o nome do projeto, a pergunta inteira (a fonte diminui ou ganha uma página própria) e as opções; a resposta é no Claude | Tela **deitada ou em pé**, trocada pelo PC |
+| **Permissão**, como aviso: a ferramenta, o comando e o projeto; a resposta é no Claude | Conexão: automática, só cabo USB ou só WiFi |
 | **Uso do Claude**: medidores da sessão de 5 h, da semana e do Fable | WiFi da placa pelo cabo, limites de uso, abrir a sessão em *Abrir no PC* |
-| **Conexão sem cabo**: WiFi configurado pelo celular com QR | **Assistente**: instalar numa CYD nova, atualizar, resetar e reinstalar |
+| **Conexão sem cabo**: WiFi configurado na própria tela da CYD | **Assistente**: instalar numa CYD nova, atualizar, resetar e reinstalar |
 | **Ajustes** (toque longo): silêncio, brilho, estatísticas, calibração do toque | Aviso quando a placa está numa versão antiga |
 
 A placa fala com o PC pelo **cabo USB** ou pelo **WiFi** da casa. Não há Bluetooth.
@@ -81,7 +81,7 @@ Para publicar: compile, rode `python tools\install_pc.py --publish` (copia o bui
 src/                firmware (PlatformIO, Arduino-ESP32 2.x, TFT_eSPI)
   screens/          telas: agentes (deck), projeto (home), pergunta/permissão (ask),
                     uso, ajustes, estatísticas, conexão
-  net/              hub de mensagens, links USB e WiFi, portal WiFi (QR)
+  net/              hub de mensagens, links USB e WiFi, busca de redes WiFi
   hal/              tela, toque, LED, NVS
   render/           o personagem (GIFs do Clawd)
   ui/               texto, fontes (Silkscreen e VT323 em Latin-1), widgets, tema

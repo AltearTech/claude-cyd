@@ -101,14 +101,13 @@ static bool usageOpen = false;     // plan usage gauges ("Métricas" on the deck
 static bool usageShown = false;    // false: it repaints in full on its next pass
 static bool usageFromDeck = false; // back goes to the deck (else a project's home)
 static bool usageTrends = false;   // showing Tendências, the page before the gauges
-static bool askOpen = false;       // on-device "Allow this tool?" / question prompt
+static bool askOpen = false;       // notice: a permission prompt / question in Claude
 static uint32_t askShownAt = 0;    // for the auto-dismiss timeout
-static bool connOpen = false;      // connection setup: WiFi QR
+static bool connOpen = false;      // connection setup: WiFi on the CYD
 static bool connShown = false;     // false: it repaints in full on its next pass
 static bool connAuto = false;      // opened because nobody connected (not a tap)
 static ConnView conn;
-#define ASK_Q_MS 115000UL // a question closes just before the hook's 120 s poll ends
-#define ASK_TOOL_MS 24000UL // an approval, just before the hook's ~26 s
+#define ASK_MS 600000UL // a notice nobody closed, and no event closed: gone after 10 min
 static uint32_t pressStart = 0;
 static bool longFired = false;
 
@@ -184,9 +183,11 @@ static void closeSubs() {
   subsOpen = subsShown = runsOpen = runsShown = false;
 }
 
-// ---- connection setup (screens/connect.h): WiFi from the phone (or the USB
-//      cable); offered when nobody connects, or from the agents page's
-//      header ----
+// ---- connection setup (screens/connect.h): WiFi set up on the CYD itself
+//      (or the USB cable); offered when nobody connects, or from the agents
+//      page's header ----
+static uint32_t connJoinAt = 0; // millis() the picked network was handed over
+
 static void openConnect(bool automatic) {
   conn = ConnView();
   connOpen = true;
@@ -195,8 +196,7 @@ static void openConnect(bool automatic) {
 }
 
 static void closeConnect() {
-  if (net::wifisetup::active())
-    net::wifisetup::end();
+  net::wifisetup::end();
   connOpen = false;
   setFocus("");
   usageOpen = false;
@@ -204,16 +204,19 @@ static void closeConnect() {
   deckShown = false; // back on the agents page, painted in full
 }
 
-// the phone's pick goes where the USB "wifi" command goes: stored + joined
-static void onWifiCreds(const char *ssid, const char *pass) {
-  wifiLink.configure(ssid, pass);
+// the pick goes where the USB "wifi" command goes: stored + joined
+static void joinPicked(uint32_t now) {
+  net::wifisetup::end();
+  wifiLink.configure(conn.ssid.c_str(), conn.pass.c_str());
+  conn.step = CONN_WIFI_JOIN;
+  conn.wifiFailed = false;
+  connJoinAt = now;
 }
 
 static void runConnect(uint32_t now, bool tap, int tx, int ty) {
   net::AppState &s = net::hub.state();
-  net::wifisetup::loop();
   ConnStep was = conn.step;
-  bool part = false, bottom = tap && inRect(connBottomBtn, tx, ty);
+  bool full = false, part = false, bottom = tap && inRect(connBottomBtn, tx, ty);
   switch (conn.step) {
   case CONN_CHOOSE:
     if (connAuto && s.linkUp) { // the PC showed up after all
@@ -221,54 +224,92 @@ static void runConnect(uint32_t now, bool tap, int tx, int ty) {
       return;
     }
     if (tap && inRect(connWifiBtn, tx, ty)) {
-      if (net::wifisetup::begin(onWifiCreds))
-        conn.step = CONN_WIFI_QR;
+      net::wifisetup::scan();
+      conn.scanning = true;
+      conn.page = 0;
+      conn.step = CONN_WIFI_LIST;
     } else if (bottom) {
       closeConnect();
       return;
     }
     break;
-  case CONN_WIFI_QR:
-    if (net::wifisetup::phoneJoined()) {
-      conn.step = CONN_WIFI_PHONE;
-    } else if (bottom) {
+  case CONN_WIFI_LIST: {
+    bool sc = net::wifisetup::scanning();
+    if (sc != conn.scanning) {
+      conn.scanning = sc;
+      full = true;
+    }
+    if (bottom) {
       net::wifisetup::end();
       conn.step = CONN_CHOOSE;
-    }
-    break;
-  case CONN_WIFI_PHONE: {
-    static uint32_t shownSig = 0, sentAt = 0;
-    const String &chosen = net::wifisetup::chosen();
-    if (!chosen.length())
-      sentAt = 0;
-    else if (!sentAt)
-      sentAt = now;
-    if (chosen.length() && s.wifi == "up") {
-      conn.step = CONN_DONE;
       break;
     }
-    if (sentAt && now - sentAt > 30000)
-      conn.wifiFailed = true; // still not in after 30 s: wrong password?
-    if (bottom) {
-      bool retry = conn.wifiFailed;
-      conn.wifiFailed = false;
-      if (retry && net::wifisetup::begin(onWifiCreds)) {
-        conn.step = CONN_WIFI_QR;
-      } else {
-        net::wifisetup::end();
-        conn.step = CONN_CHOOSE;
+    if (sc || !tap)
+      break;
+    int rows = connListRows(), n = net::wifisetup::count();
+    if (inRect(connMoreBtn, tx, ty)) {
+      if ((conn.page + 1) * rows < n) {
+        conn.page++;
+      } else { // past the last screenful: look again
+        conn.page = 0;
+        net::wifisetup::scan();
+        conn.scanning = true;
       }
-      break;
-    }
-    uint32_t sig = (net::wifisetup::phoneJoined() ? 1 : 0) |
-                   (chosen.length() ? 2 : 0) | (s.wifi == "up" ? 4 : 0) |
-                   (conn.wifiFailed ? 8 : 0);
-    if (sig != shownSig) {
-      shownSig = sig;
-      part = true;
+      full = true;
+    } else if (connNetAt(conn, tx, ty) >= 0) {
+      const net::wifisetup::Net &w = net::wifisetup::net(connNetAt(conn, tx, ty));
+      conn.ssid = w.ssid;
+      conn.pass = "";
+      conn.kb = 0;
+      if (w.open)
+        joinPicked(now);
+      else
+        conn.step = CONN_WIFI_PASS;
     }
     break;
   }
+  case CONN_WIFI_PASS: {
+    if (!tap)
+      break;
+    if (inRect(connBackBtn, tx, ty)) {
+      conn.step = CONN_WIFI_LIST;
+      break;
+    }
+    int k = connKeyAt(conn, tx, ty);
+    if (k == KEY_SHIFT || k == KEY_MODE) {
+      conn.kb = k == KEY_MODE ? (conn.kb == 2 ? 0 : 2) : (conn.kb == 1 ? 0 : 1);
+      full = true;
+    } else if (k == KEY_BACK) {
+      part = conn.pass.length() > 0;
+      if (part)
+        conn.pass.remove(conn.pass.length() - 1);
+    } else if (k == KEY_OK) {
+      if (conn.pass.length())
+        joinPicked(now);
+    } else if (k && conn.pass.length() < 64) {
+      conn.pass += (char)k;
+      part = true;
+      if (conn.kb == 1) { // a capital is one letter, like a phone's shift
+        conn.kb = 0;
+        full = true;
+      }
+    }
+    break;
+  }
+  case CONN_WIFI_JOIN:
+    if (s.wifi == "up") {
+      conn.step = CONN_DONE;
+      break;
+    }
+    if (!conn.wifiFailed && now - connJoinAt > 25000) {
+      conn.wifiFailed = true; // still not in: wrong password, or out of reach
+      part = true;
+    }
+    if (bottom) {
+      conn.step = conn.wifiFailed && conn.pass.length() ? CONN_WIFI_PASS : CONN_CHOOSE;
+      conn.wifiFailed = false;
+    }
+    break;
   case CONN_DONE:
     if (bottom) {
       closeConnect();
@@ -276,7 +317,7 @@ static void runConnect(uint32_t now, bool tap, int tx, int ty) {
     }
     break;
   }
-  bool full = !connShown || conn.step != was;
+  full |= !connShown || conn.step != was;
   if (full || part) {
     renderConnect(conn, full);
     connShown = true;
@@ -449,12 +490,11 @@ static void otaProgress(const char *what, int pct) {
 
 static void pollBattery(uint32_t now) {
   battery::setWifi(net::hub.state().wifi != "off"); // joined or still joining
-  // a USB host means USB power; a dumb charger (no data) can't be told apart
+  // a USB host means USB power; a dumb charger (no data) only via IO35 (mode 2)
   battery::setOnUsb(net::hub.state().links.indexOf("USB") >= 0);
   battery::tick(now, screenOn, effectiveBright());
-  if (screenOn && !settingsOpen && !statsOpen && !askOpen && !deckOpen &&
-      !usageOpen && !connOpen && !subsOpen && !runsOpen)
-    renderBatteryIfChanged(); // home/needs-you top bar owns the glyph cell
+  if (screenOn && !settingsOpen && !statsOpen && !askOpen && !usageOpen && !connOpen)
+    renderBatteryIfChanged(); // home, Agentes, Subagentes, Execuções: same top-bar cell
   static uint32_t lastLowSave = 0;
   if (!battery::onCable() && battery::percent() <= 3 &&
       now - lastLowSave > 60000) {
@@ -507,7 +547,7 @@ void setup() {
   restoreStats(storage);
   historyRestore(storage);
   battery::begin(storage); // software fuel gauge (docs/battery-gauge-spec.md)
-  net::hub.state().batt = battery::hasBattery();
+  net::hub.state().batt = battery::mode();
   // seed the odometer counters from the restored values so they read true at
   // once instead of rolling up from zero on the first frame after the bridge
   // connects.
@@ -572,7 +612,7 @@ void loop() {
     restartNow();
   // ---- the PC says whether a cell is fitted ("batt"): kept in NVS ----
   if (s.battReq >= 0) {
-    battery::setHasBattery(s.battReq == 1);
+    battery::setMode(s.battReq);
     s.batt = s.battReq;
     s.battReq = -1;
     net::hub.sendInfo(nullptr);
@@ -605,8 +645,8 @@ void loop() {
     }
   }
 
-  // ---- on-device approval: a synchronous hook is asking; pop the Allow/Deny
-  //      prompt and wake the screen (the hook is blocking until we tap/timeout)
+  // ---- Claude is asking (permission or a question): show the notice and wake
+  //      the screen; the answer is given in Claude
   static uint32_t lastAskId = 0;
   if (s.askId != lastAskId) {
     lastAskId = s.askId;
@@ -749,54 +789,16 @@ void loop() {
     deckOpen = true;
   }
 
-  // ---- on-device tool approval: tap Allow/Deny for the one pending call;
-  //      no tap in time -> the blocking hook times out -> normal prompt ----
+  // ---- the notice: "Entendi" closes it, and so does Claude moving on (the
+  //      answer was given there); a long question's own pages take their taps ----
   if (askOpen) {
-    auto decide = [&](const char *d) {
-      s.decision = d;
-      s.decidedId = s.askId;
+    if (tap && askPageTap(tx, ty)) {
+      lastInteraction = now;
+    } else if ((tap && inRect(termBtn, tx, ty)) || s.askDone == s.askId ||
+               now - askShownAt > ASK_MS) {
       askOpen = false;
       forceRedraw = true;
       lastInteraction = now;
-    };
-    if (s.askQ.length()) {
-      // AskUserQuestion: a tap picks (or, multiSelect, toggles) an option;
-      // Terminal hands the question back to Claude's own picker. A long
-      // question's own page takes its taps first.
-      if (tap && askPageTap(tx, ty)) {
-        tap = false;
-        lastInteraction = now;
-      }
-      int hit = -1;
-      for (int i = 0; tap && i < s.askOptN; i++)
-        if (inRect(optBtns[i], tx, ty))
-          hit = i;
-      if (hit >= 0 && !s.askMulti) {
-        s.pick = 1 << hit;
-        decide("answer");
-      } else if (hit >= 0) {
-        s.pick ^= 1 << hit;
-        lastInteraction = now;
-        renderAsk();
-      } else if (tap && s.askMulti && s.pick && inRect(okBtn, tx, ty)) {
-        decide("answer");
-      } else if (tap && inRect(termBtn, tx, ty)) {
-        decide("deny");
-      } else if (now - askShownAt > ASK_Q_MS) {
-        askOpen = false;
-        forceRedraw = true;
-      }
-    } else if (tap && inRect(approveBtn, tx, ty)) {
-      decide("allow");
-    } else if (tap && inRect(denyBtn, tx, ty)) {
-      decide("deny");
-    } else if (now - askShownAt > ASK_TOOL_MS) {
-      // close just BEFORE the hook stops polling (~26s) so a late tap can't land
-      // on a prompt the hook has already abandoned; it then falls back cleanly.
-      askOpen = false;
-      forceRedraw = true;
-    } else {
-      tickAsk(now - askShownAt, ASK_TOOL_MS); // the countdown under the command
     }
     wasTouched = t;
     delay(5);

@@ -10,11 +10,11 @@ namespace screens {
 constexpr int HEAD_H = 30, CONTENT_Y = 36;
 
 // Shared tap-target layout, computed once from the panel size at boot: the
-// bottom Deny/Approve action bar (ask screen), the Settings rows, and the
-// "Entendi" button on the your-turn screen. All at least 40 px tall.
-extern ui::Rect denyBtn, approveBtn;
-// AskUserQuestion screen: up to 4 options (a 2 x 2 grid lying down, stacked
-// standing) over a Terminal / OK bar (Terminal takes the whole bar alone)
+// ask notice's bottom bar, the Settings rows, and the "Entendi" button on the
+// your-turn screen. All at least 40 px tall.
+// The ask notice: up to 4 options to read (a 2 x 2 grid lying down, stacked
+// standing) over the Entendi bar (termBtn, the whole bar alone; a long
+// question's own page splits it with Opções, okBtn)
 extern ui::Rect optBtns[4], termBtn, okBtn;
 extern ui::Rect ackBtn; // "Entendi" on the your-turn screen (dismisses -> idle)
 // Settings, by action: Power off / Stats / Quiet / Brightness / Recalibrate /

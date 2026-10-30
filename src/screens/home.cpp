@@ -113,11 +113,16 @@ static const char *labelText(const char *st) {
 static const uint8_t USB_GLYPHS[3][5] = {
     {5, 5, 5, 5, 7}, {7, 4, 7, 1, 7}, {6, 5, 6, 5, 6}};
 
+// charging on a dumb charger (IO35): the fill climbs from the level to full
+static const uint32_t CHG_STEP_MS = 400;
+static const int CHG_STEPS = 5;
+static int chargeFrame() { return (millis() / CHG_STEP_MS) % CHG_STEPS; }
+
 static void drawBatteryGlyph() {
   TFT_eSPI &t = tft();
-  bool cable = app::battery::onCable();
+  bool cable = app::battery::onCable(), chg = app::battery::charging();
   int pct = app::battery::percent();
-  uint16_t col = cable ? C_MUTED : pct >= 20 ? C_MUTED : (pct >= 10 ? C_AMBER : C_NO);
+  uint16_t col = chg ? C_OK : cable ? C_MUTED : pct >= 20 ? C_MUTED : (pct >= 10 ? C_AMBER : C_NO);
   int x = tft().width() - 58, y = 10, w = 20, h = 11;
   t.fillRect(x, y, w + 3, h, C_BG); // the cell, nub included
   t.drawRect(x, y, w, h, col);
@@ -131,6 +136,8 @@ static void drawBatteryGlyph() {
     return;
   }
   int fw = (w - 4) * pct / 100;
+  if (chg)
+    fw += (w - 4 - fw) * chargeFrame() / (CHG_STEPS - 1);
   if (fw > 0)
     t.fillRect(x + 2, y + 2, fw, h - 4, col);
 }
@@ -151,7 +158,8 @@ void renderBattery() {
 void renderBatteryIfChanged() {
   static int lastKey = -1;
   int pct = app::battery::percent();
-  int key = (app::battery::onCable() ? 1000 : 0) + (app::battery::hasBattery() ? pct : -1);
+  int key = (app::battery::onCable() ? 1000 : 0) + (app::battery::hasBattery() ? pct : -1) +
+            (app::battery::charging() ? 2000 + 200 * chargeFrame() : 0);
   if (key == lastKey)
     return;
   lastKey = key;

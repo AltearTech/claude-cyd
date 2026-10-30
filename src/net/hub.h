@@ -64,7 +64,7 @@ struct AppState {
   uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing,
                            // 3 / 2 the same upside down (TFT rotation)
   int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
-  uint8_t batt = 0;        // a battery is fitted (NVS "batt"): 1 yes, 0 cable only
+  uint8_t batt = 0;        // NVS "batt": 0 cable only, 1 a cell, 2 a cell + IO35 charger wire
   int8_t battReq = -1;     // a "batt" envelope's pick, for main.cpp to apply
   bool restartReq = false; // a WiFi update was written: main.cpp restarts into it
   String token; // shared secret; envelopes must carry it as "tok"
@@ -125,22 +125,19 @@ struct AppState {
   uint32_t subsSeq = 0;
   // optional daily token budget (from buddy.json); 0 = unset -> no budget gauge.
   long budget = 0;
-  // on-device approval of a pending tool call (the PermissionRequest hook sends
-  // an "ask" envelope, then polls the bridge, which relays our decision).
-  String askTool;          // tool awaiting a tap; "" = none pending
+  // A notice of what Claude is asking (an "ask" envelope from the
+  // PermissionRequest / AskUserQuestion hooks). Answered in Claude, which shows
+  // it too; it closes when a later event shows Claude moved on (askDone).
+  String askTool;          // the tool asking permission (or AskUserQuestion)
   String askCmd;           // its command / file / URL, one line ("" = not sent)
   uint32_t askId = 0;      // bumps on each ask
-  String decision;         // "allow"/"deny"/"answer" once the user taps; "" = undecided
-  uint32_t decidedId = 0;  // the askId the decision belongs to
-  // AskUserQuestion on the device: an "ask" carrying "q" shows one question and
-  // up to 4 option buttons (the hook steps through multi-question prompts).
-  String askQ;             // question text; "" = this ask is a tool approval
+  uint32_t askDone = 0;    // the askId Claude has moved past
+  long long askTs = 0;     // host timestamp (ms) of the ask
+  String askQ;             // question text; "" = a permission prompt
   String askHead;          // header chip (+ step, e.g. "Deploy 1/2")
   String askProj;          // project asking (its folder name)
-  String askOpt[4];        // option labels
+  String askOpt[4];        // option labels, to read
   uint8_t askOptN = 0;
-  bool askMulti = false;   // multiSelect: taps toggle, OK submits
-  uint8_t pick = 0;        // chosen options (bit i = option i) for "answer"
   // host timestamp (ms) of the last APPLIED event. Async hooks can deliver out
   // of order, so we drop any event older than this -> a late PostToolUse can't
   // re-assert "running" after the Stop that already ended the turn.
@@ -153,7 +150,7 @@ enum Src : uint8_t { SRC_USB = 0, SRC_BLE = 1, SRC_WIFI = 2, SRC_REMOTE = 3, SRC
 
 // One way for a host to reach the device. Every transport carries the same
 // messages -- host->device envelopes {"k":kind,"tok":token,"d":{...}} and
-// device->host JSON objects {"t":"decision"|"info",...} -- only the framing
+// device->host JSON objects {"t":"info"|"open"|"view",...} -- only the framing
 // differs (a line per message on the USB serial and WiFi TCP streams, one
 // message per GATT write / notify on BLE). See docs/DESIGN.md §3.
 class Transport {

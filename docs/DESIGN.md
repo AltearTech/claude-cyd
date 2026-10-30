@@ -12,11 +12,10 @@ POSTs a snapshot to a local on-demand bridge (`buddy_bridge.py`), which relays
 it to the device over the first link that works — the USB cable, BLE, or WiFi.
 The device renders the Clawd character for the
 current activity and a stats card. All stats events are non-blocking and never
-affect Claude's own permission flow. One **optional, opt-in** exception:
-registering the `PermissionRequest` hook adds on-device tap-to-approve for a
-pending tool call (an `ask` envelope + a decision notify relayed by the
-bridge); it fails open to Claude's normal prompt on timeout or a disconnected
-device.
+affect Claude's own permission flow. Registering the optional
+`PermissionRequest` / `AskUserQuestion` hooks adds a notice on the device (an
+`ask` envelope) while Claude shows the same prompt; the answer is given in
+Claude.
 
 ## 2. Hardware
 
@@ -47,18 +46,18 @@ device.
 ## 3. Transport & protocol
 
 Two hops. Hop 1 (PC-internal): the hook POSTs a small HTTP surface to the
-bridge on `127.0.0.1:8787` — `POST /event`, `POST /ask`, `GET /decision`,
+bridge on `127.0.0.1:8787` — `POST /event`, `POST /ask`,
 `GET /` (health: `connected`, `link`, the device's last info), plus
 `POST /wifi` and `POST /quit` for the CLI — with the `X-Buddy-Token` header.
 Hop 2 (the link): the bridge wraps each body in a JSON envelope and hands it
 to one **transport**. Every transport carries the same messages:
 
 - host → device: `{"k":kind,"tok":"<token>","d":{…}}` with `k` = `event`
-  (snapshot, below), `ask` (Allow/Deny prompt), `hello` (answered with
+  (snapshot, below), `ask` (a notice of Claude's prompt), `hello` (answered with
   `info`), `ping` (keepalive), `bye` (the bridge is leaving), `wifi`
   (`{"ssid","pass"}` / `{"off":true}`).
-- device → host: `{"t":"decision","askId":N,"decision":"allow"|"deny"}` and
-  `{"t":"info","name","links","wifi":"off"|"connecting"|"up","ip"}`.
+- device → host: `{"t":"info","name","links","wifi":"off"|"connecting"|"up","ip"}`
+  and `{"t":"open","p"}` (a project tile was tapped).
 
 Only the framing differs:
 
@@ -70,7 +69,7 @@ Only the framing differs:
 
 On the device, `net::Hub` owns `AppState`: transports hand raw envelopes to a
 queue (NimBLE callbacks run on another task), the hub parses them on the loop
-task, checks `tok`, dispatches on `k`, and fans decisions/info out to every
+task, checks `tok`, dispatches on `k`, and fans info out to every
 live link. The link dot and the `sleep` state follow "any transport up".
 WiFi's radio stays off until a `wifi` envelope arrives **over USB** (BLE is
 unencrypted, so a password never rides it; `off` is accepted from any link);
@@ -88,9 +87,9 @@ order (default USB → BLE → WiFi), pumps latest-wins snapshots over the first
 that connects, and re-picks when it drops. Lifecycle: no autostart — the hook
 spawns it on connection-refused; the listening port doubles as the
 single-instance lock; attempts are budgeted (every 5 s for 90 s after a loss,
-then one per 5 min, BLE scans shortened), and it exits after 10 min without
-events (or on `POST /quit`), sending `bye` first. Only one on-device prompt
-may be in flight: a second `/ask` gets 409 and its hook fails open.
+then one per 20 s), and it exits after 10 min without
+events (or on `POST /quit`), sending `bye` first. A newer `/ask` replaces the
+notice on screen.
 
 - `event` body fields (all optional; last value sticks):
   `total`, `running` (session/activity flags), `msg` (activity text),
@@ -211,7 +210,7 @@ src/
                         palette snapshots of both pages, ~250 ms ease-out)
     stats_panel.{h,cpp} full live Stats panel
     settings.{h,cpp}    settings menu
-    ask.{h,cpp}         opt-in "Allow this tool?" prompt
+    ask.{h,cpp}         notice of a permission prompt / question
   hal/
     display.{h,cpp}     TFT_eSPI (ILI9341, HSPI) wrapper + backlight
     touch.{h,cpp}       direct XPT2046 (VSPI) driver + fixed/NVS calibration
@@ -316,3 +315,8 @@ renderer and the transports never race and no locking is needed.
   favour of a passive usage dashboard, then a leaner version returned as an
   **opt-in**: only registering the `PermissionRequest` hook enables it, and it
   always fails open to Claude's normal prompt.
+- **Approval on the device → notice (2026-10).** A blocking hook hides
+  Claude's own prompt while it waits, and no supported way lets an outside
+  process answer a prompt Claude is also showing. The prompt and questions now
+  show in both places at once; the device only shows them, Claude takes the
+  answer.

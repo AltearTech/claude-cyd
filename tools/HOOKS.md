@@ -5,11 +5,10 @@ Buddy feature needed). A tiny helper (`buddy_hook.py`) POSTs hook events to a
 local **bridge** (`buddy_bridge.py`, spawned on demand, exits when Claude goes
 quiet) which relays them to the CYD over **USB or WiFi** —
 whichever link is available ([installation guide](../docs/INSTALACAO.md)). By default it is a
-**passive stats dashboard** — every status hook is async and never affects a
-session. One **optional** hook (`PermissionRequest`, §2.1) is synchronous and
-lets you **approve a tool call by tapping the device** instead of the
-terminal; it always fails open, so the session is never stuck if the device
-is off.
+**passive stats dashboard** — every hook is async and never affects a
+session. Two **optional** hooks (§2.1, §2.2) also show Claude's **permission
+prompts and questions** on the device as a notice; Claude shows them at the
+same moment, and the answer is always given in Claude.
 
 ## 1. Config (device secret; NOT committed)
 
@@ -73,47 +72,33 @@ from its own folder) and point the command there (see §4). `PreToolUse`/
 Optionally add `"PreCompact"` the same way: Clawd sweeps while Claude compacts
 the context.
 
-## 2.1 Optional: approve tool calls on the device (`PermissionRequest`)
-
-Want to tap **Allow / Deny** on the gadget instead of the terminal? Add **one
-more** hook — but this one is **synchronous** (no `async`), because Claude waits
-for your tap:
+## 2.1 Optional: see permission prompts on the device (`PermissionRequest`)
 
 ```json
-"PermissionRequest": [{ "hooks": [{ "type": "command", "command": "python \"<repo>/tools/buddy_hook.py\"", "timeout": 30 }] }]
+"PermissionRequest": [{ "hooks": [{ "type": "command", "command": "python \"<repo>/tools/buddy_hook.py\"", "async": true, "timeout": 10 }] }]
 ```
 
-`PermissionRequest` fires **only when a permission prompt would appear** (not on
-every tool), so it never slows ordinary auto-approved calls. When it fires the
-device shows the tool name with **Allow / Deny** buttons; your tap is returned to
-Claude as the permission decision. **Fail-open guarantees:** if the device is
-unreachable, or you don't tap within ~26 s, the hook prints nothing and Claude
-falls back to the **normal terminal prompt** — you're never blocked. The device
-shows **one prompt at a time**: a second request arriving while one is on
-screen (parallel subagents) gets the normal terminal prompt instead, so a tap
-can only ever answer the prompt you actually saw. Leave this hook out entirely
-to keep the device purely a dashboard.
+`PermissionRequest` fires **only when a permission prompt appears** (not on
+every tool). The device wakes and shows **Permissão**, the tool and the
+project, with "responda no Claude"; Claude shows its own prompt at the same
+time, and that is where you allow or deny. The notice closes by itself when
+Claude moves on (the tool ran, or the next step began), or with **Entendi**.
+A newer prompt replaces the one on screen.
 
-## 2.2 Optional: answer Claude's questions on the device (`AskUserQuestion`)
-
-When Claude asks a multiple-choice question (`AskUserQuestion`), the device can
-show it with one button per option — tap one and Claude gets that answer
-instead of its terminal picker. Add **one synchronous** `PreToolUse` hook,
-matched to that tool, with the `ask` argument:
+## 2.2 Optional: see Claude's questions on the device (`AskUserQuestion`)
 
 ```json
-"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python \"<repo>/tools/buddy_hook.py\" ask", "timeout": 600 }] }]
+"PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python \"<repo>/tools/buddy_hook.py\" ask", "async": true, "timeout": 10 }] }]
 ```
 
-(Add it next to the async `PreToolUse` entry from §2 — keep both.) Questions go
-one at a time; a multi-question prompt steps through each (`1/2`, `2/2`). On a
-`multiSelect` question taps toggle options and **OK** submits. **Terminal**
-hands the question back to Claude's own picker, and so does no tap within
-~2 minutes or an unreachable device — it always fails open. The device fonts
-cover Latin-1, so pt-BR accents show as typed (other characters are folded); a
-long question gets a page of its own in smaller type; the answer Claude
-receives is the original option label. Free-text
-"Other" answers stay in the terminal.
+(Add it next to the `PreToolUse` entry from §2 — keep both.) The device shows
+the project, the first question (`1/2` when more follow) and its options to
+read; you answer in Claude's own picker, which opens at once. The device fonts
+cover Latin-1, so pt-BR accents show as typed (other characters are folded);
+a long question gets a page of its own in smaller type. It closes like §2.1.
+
+Older setups registered both hooks as synchronous (no `async`, long
+`timeout`): that still works, the hook just returns at once.
 
 ## 3. What it sends
 
@@ -162,13 +147,11 @@ pushed last.
 
 - Bridge missing → the hook spawns it and drops that one event (the next event
   heals the display). Device off or out of reach → the bridge accepts events
-  and quietly discards them while it retries (then goes dormant, radio quiet).
+  and quietly discards them while it retries (every 5 s, then every 20 s).
   Either way nothing blocks or breaks a session.
-- The optional approval hook (§2.1) **fails open**: a disconnected device, a
-  second concurrent prompt, or a no-tap timeout yields no decision, so Claude
-  shows its normal prompt. It can only *grant* permission you'd otherwise be
-  asked for — it never auto-runs a tool Claude wasn't already about to ask
-  about.
+- The notices (§2.1, §2.2) never answer anything: the hooks print nothing, so
+  Claude's own prompt is the only place a permission is granted or a question
+  answered.
 - WiFi credentials are only accepted over the **USB** cable (the WiFi link
   itself has no encryption here). On WiFi, envelopes and the token cross your LAN as plain
   TCP (port 8788): fine at home, not on an untrusted network.

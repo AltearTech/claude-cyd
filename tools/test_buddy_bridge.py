@@ -82,60 +82,6 @@ class TestLatestSlot(unittest.TestCase):
         self.assertIsNone(s.take())
 
 
-class TestDecisionStore(unittest.TestCase):
-    def test_starts_empty(self):
-        self.assertEqual(bb.DecisionStore().get(), "")
-
-    def test_set_from_notify_and_clear(self):
-        d = bb.DecisionStore()
-        d.set_from_notify(b'{"askId":3,"decision":"allow"}')
-        self.assertEqual(d.get(), "allow")
-        d.clear()
-        self.assertEqual(d.get(), "")
-
-    def test_junk_notify_ignored(self):
-        d = bb.DecisionStore()
-        d.set_from_notify(b"not json")
-        d.set_from_notify(b'{"decision":"maybe"}')  # not allow/deny
-        self.assertEqual(d.get(), "")
-
-    def test_answer_keeps_pick_until_cleared(self):
-        d = bb.DecisionStore()
-        d.set_from_notify(b'{"askId":4,"decision":"answer","pick":5}')
-        self.assertEqual((d.get(), d.pick()), ("answer", 5))
-        d.clear()
-        self.assertEqual((d.get(), d.pick()), ("", 0))
-
-
-class TestAskGate(unittest.TestCase):
-    def setUp(self):
-        self.t = 100.0
-        self.g = bb.AskGate(hold_s=30, clock=lambda: self.t)
-
-    def test_one_prompt_at_a_time(self):
-        self.assertTrue(self.g.try_begin())
-        self.assertFalse(self.g.try_begin())
-
-    def test_end_reopens(self):
-        self.g.try_begin()
-        self.g.end()
-        self.assertTrue(self.g.try_begin())
-
-    def test_unanswered_prompt_expires(self):
-        self.g.try_begin()
-        self.t += 29.9
-        self.assertFalse(self.g.try_begin())
-        self.t += 0.2
-        self.assertTrue(self.g.try_begin())
-
-    def test_question_holds_the_gate_longer(self):
-        self.assertTrue(self.g.try_begin(hold_s=125))
-        self.t += 60  # past a tool prompt's 30 s, still inside the question's
-        self.assertFalse(self.g.try_begin())
-        self.t += 66
-        self.assertTrue(self.g.try_begin())
-
-
 class _FakeWorker:
     def __init__(self):
         self.sent = []
@@ -145,7 +91,7 @@ class _FakeWorker:
 
 
 class TestAskHttp(unittest.TestCase):
-    """The /ask + /decision flow through the real Handler on a loopback
+    """The /ask flow through the real Handler on a loopback
     port, with a fake worker standing in for the device side."""
 
     def setUp(self):
@@ -216,39 +162,17 @@ class TestAskHttp(unittest.TestCase):
         self.assertEqual(len(d["t"][0][8]), 5)  # the first tiles keep their runs
         self.assertLess(len(d["t"][-1][8]), 5)  # the last ones gave theirs up
 
-    def test_disconnected_ask_fails_and_releases_gate(self):
+    def test_disconnected_ask_fails(self):
         self.assertEqual(self._req("POST", "/ask", {"tool": "A"})[0], 502)
-        # not 409: a failed ask must not block the next one
-        self.assertEqual(self._req("POST", "/ask", {"tool": "B"})[0], 502)
 
-    def test_second_ask_refused_until_answer_is_read(self):
+    def test_each_ask_goes_to_the_device(self):
+        # notices, answered in Claude: a newer one replaces the one on screen
         self._connect()
+        q = {"q": "Which?", "o": ["A", "B"], "ts": 5}
         self.assertEqual(self._req("POST", "/ask", {"tool": "A"})[0], 200)
-        self.assertEqual(self._req("POST", "/ask", {"tool": "B"})[0], 409)
-        self.assertEqual(len(self.link.worker.sent), 1)  # B never shown
-        self.link.decisions.set_from_notify(b'{"askId":1,"decision":"allow"}')
-        self.assertEqual(self._req("GET", "/decision"),
-                         (200, {"decision": "allow"}))
-        self.assertEqual(self._req("POST", "/ask", {"tool": "C"})[0], 200)
-        # the new prompt starts undecided -- A's answer can't leak into it
-        self.assertEqual(self._req("GET", "/decision"),
-                         (200, {"decision": ""}))
-
-    def test_question_answer_carries_pick(self):
-        self._connect()
-        q = {"q": "Which?", "o": ["A", "B"], "m": False}
         self.assertEqual(self._req("POST", "/ask", q)[0], 200)
-        self.assertEqual(json.loads(self.link.worker.sent[0])["d"], q)
-        self.link.decisions.set_from_notify(
-            b'{"askId":1,"decision":"answer","pick":2}')
-        self.assertEqual(self._req("GET", "/decision"),
-                         (200, {"decision": "answer", "pick": 2}))
-
-    def test_pending_poll_keeps_gate_closed(self):
-        self._connect()
-        self._req("POST", "/ask", {"tool": "A"})
-        self.assertEqual(self._req("GET", "/decision"), (200, {"decision": ""}))
-        self.assertEqual(self._req("POST", "/ask", {"tool": "B"})[0], 409)
+        self.assertEqual([json.loads(e)["d"] for e in self.link.worker.sent],
+                         [{"tool": "A"}, q])
 
     def test_orientation_goes_to_the_device(self):
         self.assertEqual(self._req("POST", "/orient", {"rot": 0})[0], 502)  # no device
@@ -263,11 +187,12 @@ class TestAskHttp(unittest.TestCase):
     def test_battery_setting_goes_to_the_device(self):
         self.assertEqual(self._req("POST", "/battery", {"batt": 1})[0], 502)  # no device
         self._connect()
-        for bad in (2, True, "1", None):
+        for bad in (3, -1, True, "1", None):
             self.assertEqual(self._req("POST", "/battery", {"batt": bad})[0], 400)
         self.assertEqual(self._req("POST", "/battery", {"batt": 1}), (200, {"ok": True}))
         env = json.loads(self.link.worker.sent[-1])
         self.assertEqual((env["k"], env["d"]), ("batt", {"batt": 1}))
+        self.assertEqual(self._req("POST", "/battery", {"batt": 2}), (200, {"ok": True}))
 
 
 class TestHelpers(unittest.TestCase):
@@ -377,8 +302,7 @@ class FakeDevice:
     answered, like the hub."""
     TOKEN = "sekrit"
 
-    def __init__(self, decide=None):
-        self.decide = decide  # "allow"/"deny": answer asks with it
+    def __init__(self):
         self.got = []         # (kind, body) of every authenticated envelope
         self.wifi, self.ip, self.rem = "off", "", "off"
         self.clients = []
@@ -431,9 +355,6 @@ class FakeDevice:
                     self.got.append((k, d))
                     if k == "hello":
                         self._info(c)
-                    elif k == "ask" and self.decide:
-                        self._out(c, {"t": "decision", "askId": 1,
-                                      "decision": self.decide})
                     elif k == "remote":
                         self.rem = "off" if d.get("off") else "connecting"
                         self._info(c)
@@ -466,7 +387,7 @@ class TestStreamTransports(unittest.TestCase):
             p = mock.patch.object(bb, name, val)
             p.start()
             self.addCleanup(p.stop)
-        self.dev = FakeDevice(decide="allow")
+        self.dev = FakeDevice()
         self.addCleanup(self.dev.close)
 
     def _start(self, cfg, order):
@@ -515,8 +436,7 @@ class TestStreamTransports(unittest.TestCase):
         self.assertEqual(self._req("POST", "/event", {"running": 1})[0], 202)
         self._until(lambda: ("event", {"running": 1}) in self.dev.got)
         self.assertEqual(self._req("POST", "/ask", {"tool": "Bash"})[0], 200)
-        self._until(lambda: self._req("GET", "/decision")[1]["decision"]
-                    == "allow")
+        self._until(lambda: ("ask", {"tool": "Bash"}) in self.dev.got)
 
     def test_reconnect_replays_the_last_event_and_usage(self):
         link = self._wifi()
@@ -622,11 +542,10 @@ class TestStreamTransports(unittest.TestCase):
 class FakeRemoteBoard:
     """A board on the internet: dials the bridge's WebSocket (masked frames,
     as a client must), sends {"t":"auth"}, then plays the firmware -- info for
-    hello, a decision for ask -- over text frames."""
+    hello -- over text frames."""
 
-    def __init__(self, port, token=FakeDevice.TOKEN, path="/device", decide="allow",
-                 info=None):
-        self.got, self.decide = [], decide
+    def __init__(self, port, token=FakeDevice.TOKEN, path="/device", info=None):
+        self.got = []
         self.info = dict({"t": "info", "wifi": "up", "ip": "10.1.1.1"}, **(info or {}))
         self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.s.sendall(("GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
@@ -674,8 +593,6 @@ class FakeRemoteBoard:
                 self.got.append((env["k"], env.get("d", {})))
                 if env["k"] == "hello":
                     self.send(self.info)
-                elif env["k"] == "ask":
-                    self.send({"t": "decision", "askId": 1, "decision": self.decide})
         except (OSError, ValueError):
             pass
 
@@ -730,7 +647,7 @@ class TestRemoteTransport(unittest.TestCase):
         self.assertEqual(self._req("POST", "/event", {"running": 1})[0], 202)
         self._until(lambda: ("event", {"running": 1}) in board.got)
         self.assertEqual(self._req("POST", "/ask", {"tool": "Bash"})[0], 200)
-        self._until(lambda: self._req("GET", "/decision")[1]["decision"] == "allow")
+        self._until(lambda: ("ask", {"tool": "Bash"}) in board.got)
         self.assertEqual(self._req("GET", "/")[1]["link"], "Remoto")
 
     def test_wrong_token_gets_nothing(self):

@@ -77,20 +77,21 @@ caminho); o `PermissionRequest` é opcional e só entra à mão:
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }],
     "PreToolUse": [
       { "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] },
-      { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\" ask", "timeout": 600 }] }
+      { "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\" ask", "async": true, "timeout": 10 }] }
     ],
     "PostToolUse":      [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }],
     "Stop":             [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }],
     "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }],
     "Notification":     [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "timeout": 30 }] }]
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "python \"C:/Users/<voce>/.claude/buddy_hook.py\"", "async": true, "timeout": 10 }] }]
   }
 }
 ```
 
-- Os hooks assíncronos nunca atrasam o Claude.
+- Os hooks são assíncronos e nunca atrasam o Claude.
 - `AskUserQuestion` (pergunta com opções) e `PermissionRequest` (permitir ferramenta)
-  são síncronos e opcionais: sem resposta na placa, o Claude volta ao seletor do terminal.
+  são opcionais: a placa mostra a pergunta ou o pedido como aviso, ao mesmo tempo que o
+  Claude, e a resposta é sempre dada no Claude.
 - O `python` dos hooks pode ser qualquer Python 3; o bridge roda no Python do
   `buddy.json` (`"python"`), que precisa do pyserial.
 
@@ -125,9 +126,11 @@ python %USERPROFILE%\.claude\buddy_setup.py COM14 --update   # só atualizar
 
 Duas formas:
 
-- **Pelo celular**: na placa, toque no cabeçalho da tela de agentes (ou espere 30 s
-  sem PC) e escolha **WiFi**. Ela abre a rede `Claude-CYD-XXXX` e mostra um QR; o celular
-  entra nela, a página de configuração abre sozinha e você escolhe a rede de casa.
+- **Na própria placa**: toque no cabeçalho da tela de agentes (ou espere 30 s sem PC) e
+  escolha **WiFi**. Ela lista as redes por perto (as mais fortes primeiro; **Mais >**
+  mostra as outras, **Buscar** procura de novo). Toque na sua, digite a senha no teclado
+  da tela (**Aa** para uma maiúscula, **#+=** para símbolos, **<-** apaga) e toque **OK**.
+  Rede oculta não aparece na lista: use o PC.
 - **Pelo PC**: com a placa no cabo, em **Configurações > WiFi da CYD**, informe a rede e
   a senha e clique em *Enviar para a CYD*. A senha só vai pelo cabo.
 
@@ -147,8 +150,9 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
     outro lado), com **Aplicar** (a placa reinicia na nova posição e o toque acompanha);
     pelo terminal: `python3 ~/.claude/buddy_bridge.py orient virar` (gira 180°) ou
     `orient deitada | em-pe | deitada-invertida | em-pe-invertida`;
-    *Bateria: Não tem / Tem* com **Aplicar** (sem bateria o topo mostra sempre `USB`;
-    com bateria, `USB` no cabo do PC e a carga estimada longe dele);
+    *Bateria: Não tem / Tem / Tem e o fio do carregador* com **Aplicar** (sem bateria o
+    topo mostra sempre `USB`; com bateria, `USB` no cabo do PC e a carga estimada longe
+    dele; com o fio, a pilha verde enchendo na tomada; ver "Detectar o carregador");
     **Atualizar a CYD...** e **Resetar e reinstalar...**.
   - *Conexão*: automática (cabo, depois WiFi), só cabo, só WiFi; endereço fixo opcional.
   - *Comportamento*: abrir a sessão no app do Claude em *Abrir no PC* (tela Execuções); mostrar os
@@ -158,6 +162,22 @@ informou). Use 2,4 GHz: o ESP32 não fala 5 GHz.
 - O companion mantém o bridge rodando **sem janela de console** e o recria se ele cair.
   *Sair* fecha os dois; o próximo uso do Claude reabre (desmarque *Abrir este app
   sozinho* para não reabrir).
+
+### Detectar o carregador (opcional, 1.7.0+)
+
+A placa não sabe sozinha que está num carregador de tomada: o módulo de bateria entrega
+5 V nos dois casos. Um fio resolve:
+
+- do **5 V da entrada do módulo de carga** (o lado do carregador; no módulo TP4056 +
+  elevador, o capacitor de entrada ao lado do pino VCC do TP4056, ver
+  `docs/img/modulo-carga-pontos.jpg`) passe por um resistor de **100 kΩ** até o **IO35**
+  do conector **P3** da CYD;
+- no P3, outro **100 kΩ** entre o **IO35** e o **GND**.
+
+Meça antes de ligar: cerca de 2,5 V no IO35 com o carregador e 0 V sem ele. Nunca ligue
+os 5 V direto no IO35 (o máximo é 3,3 V). Depois, em *Configurações*, escolha *Bateria:
+Tem bateria e o fio do carregador* e **Aplicar**. Sem o fio, deixe em *Tem bateria*: o
+IO35 solto daria leituras falsas.
 
 ## 7. Atualizar e reinstalar
 
@@ -242,7 +262,7 @@ host responde 404) e a placa só recebe algo depois de mandar o token.
    ```
 
    E as redes que ela vai usar: até 3 ficam guardadas (casa, o hotspot do celular...);
-   cada uma entra pela página do celular (Conexão → WiFi) ou pelo cabo, e a placa usa a
+   cada uma entra pela tela da placa (Conexão → WiFi) ou pelo cabo, e a placa usa a
    de sinal mais forte.
 
 3. **Conferir:** `python3 ~/.claude/buddy_bridge.py status` no servidor mostra

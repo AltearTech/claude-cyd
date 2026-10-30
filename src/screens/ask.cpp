@@ -10,20 +10,18 @@ namespace screens {
 // Question text: the largest of these that shows it whole wins.
 static const GFXfont *const Q_FONTS[] = {&VT25, &VT20, &VT18};
 static const int Q_X = 10, Q_TOP = 62; // text column; first line's capitals
-// the text column's width and the Terminal / OK bar's top (termBtn.y): set
-// by renderAsk() for the orientation
+// the text column's width and the Entendi bar's top (termBtn.y): set by
+// renderAsk() for the orientation
 static int Q_W = 300, BAR_Y = 196;
 // an option's label: the largest that fits its half-width button
 static const GFXfont *const OPT_FONTS[] = {&VT25, &VT20, &VT18};
 static const int MAX_LINES = 64;
 
-// page state, kept while the same question re-renders (multiSelect toggles)
+// page state, kept while the same question re-renders
 static uint32_t shownAsk = 0;
 static bool fullPage = false; // the question alone, before its options
 static bool needFull = false; // it doesn't fit above its options
 static int textPage = 0, textPages = 1;
-// an approval's countdown row (y, set by renderAsk) and what it shows
-static int cdY = 0, cdOn = -1, cdSec = -1;
 
 static int capOf(const GFXfont *f) { return -f->glyph['A' - f->first].yOffset; }
 static int descOf(const GFXfont *f) {
@@ -96,7 +94,7 @@ static void drawLines(const String &q, const int *start, int n, int from,
 }
 
 // The whole question, in the largest font that holds it; past what the
-// smallest holds it pages (tap the text). Terminal / Opções below.
+// smallest holds it pages (tap the text). Entendi / Opções below.
 static void renderFull(TFT_eSPI &t, const String &q, int *start) {
   int n, W = t.width();
   const GFXfont *f = pickFont(q.c_str(), BAR_Y - 6, start, &n);
@@ -118,14 +116,14 @@ static void renderFull(TFT_eSPI &t, const String &q, int *start) {
               C_BG, R_BASELINE);
   }
   termBtn.w = okBtn.w;
-  ui::drawButton(termBtn, "Terminal", C_BG);
+  ui::drawButton(termBtn, "Entendi", C_BG);
   ui::drawButton(okBtn, "Opções", C_CORAL, C_BG, C_CORAL);
 }
 
 // AskUserQuestion: header, the asking project, the question, up to four
-// numbered options stacked on the Terminal (+ OK) bar (a picked one,
-// multiSelect, turns orange). A question that doesn't fit above its options
-// opens on renderFull; here it then shows cut, and a tap on it goes back.
+// numbered options to read (the answer is given in Claude) over the Entendi
+// bar. A question that doesn't fit above its options opens on renderFull;
+// here it then shows cut, and a tap on it goes back.
 static void renderQuestion(TFT_eSPI &t, net::AppState &s) {
   int W = t.width(), start[MAX_LINES], n;
   // the options sit on the bar: lying down a 2 x 2 grid (two options take one
@@ -144,38 +142,32 @@ static void renderQuestion(TFT_eSPI &t, net::AppState &s) {
     textPage = 0;
   }
   drawHeader("Pergunta", s.askHead.c_str());
-  ui::gtextClamp(s.askProj.c_str(), Q_X, ui::capMid(&VT25, 45), &VT25, C_CORAL,
-                 C_BG, L_BASELINE, Q_W);
+  String who = s.askProj.length() ? s.askProj + " - responda no Claude"
+                                  : String("responda no Claude");
+  ui::gtextClamp(who.c_str(), Q_X, ui::capMid(&VT25, 45), &VT25, C_CORAL, C_BG,
+                 L_BASELINE, Q_W);
   if (fullPage) {
     renderFull(t, s.askQ, start);
     return;
   }
   drawLines(s.askQ, start, n, 0, min(n, fit), f, needFull);
   for (int i = 0; i < s.askOptN; i++) {
-    // black card, its number in a square badge; a picked one (multiSelect)
-    // gets an orange rim and badge
+    // black card, its number in a square badge (to read, not a button)
     const ui::Rect &r = optBtns[i];
-    bool picked = (s.pick >> i) & 1;
-    uint16_t rim = picked ? C_CORAL : C_EDGE;
-    t.fillRoundRect(r.x, r.y, r.w, r.h, 8, C_CARD);
-    t.drawRoundRect(r.x, r.y, r.w, r.h, 8, rim);
-    if (picked)
-      t.drawRoundRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 7, rim);
+    ui::drawPanel(t, r.x, r.y, r.w, r.h, 8, C_CARD, C_EDGE);
     int b = 20, bx = r.x + 8, by = r.y + (r.h - b) / 2;
-    t.fillRect(bx, by, b, b, picked ? C_CORAL : C_TRACK);
+    t.fillRect(bx, by, b, b, C_TRACK);
     char n[2] = {(char)('1' + i), 0};
-    ui::gtext(n, bx + b / 2, ui::capMid(&Silk16, by + b / 2), &Silk16,
-              picked ? C_BG : C_TEXT, picked ? C_CORAL : C_TRACK, C_BASELINE);
+    ui::gtext(n, bx + b / 2, ui::capMid(&Silk16, by + b / 2), &Silk16, C_TEXT,
+              C_TRACK, C_BASELINE);
     const char *lbl = s.askOpt[i].c_str();
     int lx = bx + b + 8, lw = r.x + r.w - 6 - lx;
     const GFXfont *lf = ui::fitFont(lbl, lw, OPT_FONTS, 3);
     ui::gtextClamp(lbl, lx, ui::capMid(lf, r.y + r.h / 2), lf, C_TEXT, C_CARD,
                    L_BASELINE, lw);
   }
-  termBtn.w = s.askMulti ? okBtn.w : W - 2 * termBtn.x; // the whole bar alone
-  ui::drawButton(termBtn, "Terminal", C_BG);
-  if (s.askMulti)
-    ui::drawButton(okBtn, "OK", C_CORAL, C_BG, C_CORAL);
+  termBtn.w = W - 2 * termBtn.x; // the whole bar alone
+  ui::drawButton(termBtn, "Entendi", C_BG);
 }
 
 void renderAsk() {
@@ -189,9 +181,9 @@ void renderAsk() {
     renderQuestion(t, s);
     return;
   }
-  // the request: the tool big, then what it would run in a terminal box, then
-  // the countdown (tickAsk) over the answers
-  drawHeader("Permitir?", s.project.c_str(), C_MUTED, C_AMBER);
+  // the request: the tool big, then what it would run in a terminal box; the
+  // answer is given in Claude
+  drawHeader("Permissão", s.project.c_str(), C_MUTED, C_AMBER);
   ui::gtext("o Claude quer executar", Q_X, ui::capMid(&VT20, 44), &VT20, C_MUTED, C_BG,
             L_BASELINE);
   ui::gtextClamp(s.askTool.c_str(), Q_X - 2, ui::capMid(&VT50, 72), &VT50, C_TEXT, C_BG,
@@ -214,27 +206,10 @@ void renderAsk() {
     }
     Q_W = W - 2 * Q_X;
   }
-  cdY = approveBtn.y - 16;
-  cdOn = cdSec = -1; // the next tickAsk draws the whole bar
-  ui::drawButton(denyBtn, "Negar", C_BG, C_NO, C_NO);
-  ui::drawButton(approveBtn, "Permitir", C_CORAL, C_BG, C_CORAL);
-}
-
-void tickAsk(uint32_t elapsed, uint32_t total) {
-  TFT_eSPI &t = ui::tft();
-  int W = t.width(), segs = total / 1000; // one segment per second
-  int left = elapsed >= total ? 0 : (total - elapsed + 999) / 1000;
-  if (left == cdOn)
-    return;
-  ui::segBar(t, Q_X, cdY, W - Q_X - 46, 6, segs, left, C_AMBER, cdOn);
-  cdOn = left;
-  if (left != cdSec) {
-    cdSec = left;
-    char b[8];
-    snprintf(b, sizeof b, "%d s", left);
-    ui::blitText(W - 40, cdY - 7, 36, 20, b, W - Q_X, ui::capMid(&VT18, cdY + 3), &VT18,
-                 C_MUTED, C_BG, R_BASELINE, 36);
-  }
+  ui::gtext("responda no Claude", Q_X, ui::capMid(&VT25, termBtn.y - 18), &VT25,
+            C_CORAL, C_BG, L_BASELINE);
+  termBtn.w = W - 2 * termBtn.x;
+  ui::drawButton(termBtn, "Entendi", C_BG);
 }
 
 bool askPageTap(int x, int y) {
@@ -242,7 +217,7 @@ bool askPageTap(int x, int y) {
     return false;
   if (fullPage) {
     if (ui::inRect(termBtn, x, y))
-      return false; // Terminal: the caller hands the question back
+      return false; // Entendi: the caller closes the notice
     if (ui::inRect(okBtn, x, y))
       fullPage = false;
     else if (textPages > 1 && y < BAR_Y)

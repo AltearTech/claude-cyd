@@ -26,18 +26,19 @@
 | `ping` | `{}` | mantém o link "vivo" por 90 s; a placa responde com `info` |
 | `bye` | `{}` | o bridge está saindo (a placa não espera os 90 s) |
 | `event` | estado (abaixo) | atualiza as telas |
-| `ask` | `{"tool"}` ou `{"q","h","o","m","p"}` | abre *Permitir?* ou a pergunta |
+| `ask` | `{"tool","ts"}` ou `{"q","h","o","p","tool","ts"}` | mostra o aviso de permissão ou a pergunta (respondida no Claude) |
 | `usage` | `{"s":[pct,seg],"w":[...],"f":[...]}` | medidores de 5 h, semana e Fable (segundos até renovar) |
 | `wifi` | `{"ssid","pass"}` ou `{"off":true}` | entra na rede (só aceito pelo USB) ou desliga o WiFi |
 | `orient` | `{"rot": 0..3}` | grava a orientação e reinicia (1 deitada, 0 em pé, 3 / 2 as mesmas de ponta-cabeça) |
-| `batt` | `{"batt": 0 \| 1}` | grava se a placa tem bateria (0: o topo mostra sempre `USB`) |
+| `batt` | `{"batt": 0 \| 1 \| 2}` | grava se a placa tem bateria (0: o topo mostra sempre `USB`; 2: e o fio do carregador no IO35) |
 | `subs` | `{"p","c","n","t"}` (abaixo) | os blocos da tela Subagentes do projeto aberto |
 
 ### `event`
 
 Campos principais: `project`, `total`, `running`, `waiting`, `msg`, `act` (atividade, ex.
 `reading`), `fx` (efeito: `celebrate`, `attention`, `notification`, `heart`, `error`...),
-`burst`, `agents`, `ts` (ms, descarta eventos fora de ordem), `date` (`AAAA-MM-DD`, chave
+`burst`, `agents`, `ts` (ms, descarta eventos fora de ordem), `ev` (nome do evento do
+hook), `tl` (a ferramenta, em `PreToolUse`/`PostToolUse`), `date` (`AAAA-MM-DD`, chave
 do histórico), `tokens`, `tokensAll`, `tools`, `turns`, `sessions`, `budget` (opcional),
 `q` (até 6 linhas da fila: `"s|texto"` sessão trabalhando, `"i|..."` ociosa, `"a|..."`
 subagente) e `pj` (lista de projetos, até 12):
@@ -69,10 +70,12 @@ blocos.
 
 ### `ask`
 
-- Permissão: `{"tool": "Bash"}`.
-- Pergunta (`AskUserQuestion`): `q` pergunta (até 600 caracteres, Latin-1), `h` rótulo
-  curto (com o passo `1/2` quando há várias), `o` até 4 rótulos, `m` múltipla escolha,
-  `p` nome do projeto.
+- Permissão: `{"tool": "Bash", "ts": ...}`.
+- Pergunta (`AskUserQuestion`): `q` a primeira pergunta (até 600 caracteres, Latin-1),
+  `h` rótulo curto (com `1/2` quando há várias), `o` até 4 rótulos, `p` nome do projeto,
+  `tool` = `AskUserQuestion`.
+- O aviso fecha sozinho com o primeiro `event` de `ts` maior que o do `ask`, exceto um
+  `Notification`, o `PreToolUse` da mesma ferramenta e o `PostToolUse` de outra.
 
 ### `remote`
 
@@ -94,7 +97,6 @@ Na rede local o PC empurra as imagens (porta 8789) em vez disso.
 | `t` | Campos |
 |---|---|
 | `info` | `name`, `ver`, `mac`, `rot`, `batt`, `ota` (1: aceita atualização pelo WiFi), `links` (`USB`, `WiFi`, `USB+WiFi`), `wifi` (`off`/`connecting`/`up`), `ip`, `heap`, `maxa` (maior bloco livre), `lmax` (volta mais lenta do loop desde o último `info`, em ms) |
-| `decision` | `askId`, `decision` (`allow`/`deny`/`answer`), `pick` (bits das opções escolhidas) |
 | `open` | `p`: *Abrir no PC* (antes, o toque num quadrado); o bridge abre a sessão daquele projeto no app do Claude |
 | `view` | `p`: o projeto que a tela Subagentes mostra (`""` = fechou). A ponte responde com `subs` e manda de novo a cada mudança; a cada nova conexão a placa pede de novo |
 
@@ -119,9 +121,8 @@ Todas as chamadas levam o cabeçalho `X-Buddy-Token`.
 | Método e caminho | Corpo | Resposta |
 |---|---|---|
 | `GET /` | | `{"connected", "link", "device": <último info>}` |
-| `GET /decision` | | `{"decision", "pick"?}` da pergunta em aberto |
 | `POST /event` | estado | `202` (o último vence) |
-| `POST /ask` | como `ask` | `200`, `409` (já há uma na tela) ou `502` (sem placa) |
+| `POST /ask` | como `ask` | `200` (um novo substitui o da tela) ou `502` (sem placa) |
 | `POST /wifi` | `{"ssid","pass"}` ou `{"off":true}` | estado do WiFi da placa depois de tentar (`409` fora do USB) |
 | `POST /orient` | `{"rot": 0..3}` | `200`, `400` ou `502` |
 | `POST /battery` | `{"batt": 0 \| 1}` | `200`, `400` ou `502` |

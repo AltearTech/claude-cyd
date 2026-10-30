@@ -4,11 +4,11 @@
 #include "net/wifi_setup.h"
 #include "ui/text.h"
 #include "ui/theme.h"
-#include <qrcode.h>
 
 namespace screens {
 
-ui::Rect connWifiBtn, connBottomBtn; // set by renderConnect() for the orientation
+// set by renderConnect() for the orientation and the step
+ui::Rect connWifiBtn, connBottomBtn, connMoreBtn, connBackBtn;
 // the cable card: a hint, not a button (set by renderConnect for the orientation)
 static ui::Rect CABLE_CARD = {163, 92, 151, 96};
 
@@ -49,23 +49,6 @@ static void plugIcon(int x, int y, uint16_t col) { // 20 x 22: prongs, body, cor
   t.fillRect(x + 13, y, 2, 5, col);
   t.fillRect(x + 2, y + 5, 16, 8, col);
   t.fillRect(x + 8, y + 13, 4, 9, col);
-}
-// a step's box: 0 waiting (grey), 1 now (orange ring + dot), 2 done (check)
-static void stepBox(int x, int y, int state) {
-  TFT_eSPI &t = ui::tft();
-  if (state == 2) {
-    t.fillRect(x, y, 16, 16, C_CORAL);
-    for (int d = 0; d < 2; d++) {
-      t.drawLine(x + 3, y + 8 + d, x + 6, y + 11 + d, C_BG);
-      t.drawLine(x + 6, y + 11 + d, x + 12, y + 4 + d, C_BG);
-    }
-    return;
-  }
-  uint16_t col = state ? C_CORAL : C_IDLE;
-  t.drawRect(x, y, 16, 16, col);
-  t.drawRect(x + 1, y + 1, 14, 14, col);
-  if (state)
-    t.fillRect(x + 5, y + 5, 6, 6, C_CORAL);
 }
 
 // a choice button: icon, Silkscreen title, grey line, ">"; a 2 px orange rim
@@ -117,7 +100,7 @@ static void drawChoose() {
       line("USB e WiFi", 116, C_MUTED);
       line("sem resposta", 136, C_MUTED);
     }
-    option(connWifiBtn, wifiIcon, "WiFi", "pelo celular");
+    option(connWifiBtn, wifiIcon, "WiFi", "nesta tela");
     drawCableCard(t);
     ui::drawButton(connBottomBtn, "< Voltar", C_BG);
     return;
@@ -134,104 +117,194 @@ static void drawChoose() {
     text("Nenhum PC encontrado", 72, 50, &VT25, C_TEXT);
     text("USB e WiFi sem resposta", 72, 74, &VT20, C_MUTED);
   }
-  option(connWifiBtn, wifiIcon, "WiFi", "pelo celular");
+  option(connWifiBtn, wifiIcon, "WiFi", "nesta tela");
   drawCableCard(t);
   ui::drawButton(connBottomBtn, "< Voltar", C_BG);
 }
 
-// the QR lands here: dark modules on the white card, centred, whole pixels
-static int g_qrX, g_qrY, g_qrSide;
-static void drawQrModules(esp_qrcode_handle_t q) {
-  int n = esp_qrcode_get_size(q), px = (g_qrSide - 16) / n;
-  int x0 = g_qrX + (g_qrSide - n * px) / 2, y0 = g_qrY + (g_qrSide - n * px) / 2;
-  for (int y = 0; y < n; y++)
-    for (int x = 0; x < n; x++)
-      if (esp_qrcode_get_module(q, x, y))
-        ui::tft().fillRect(x0 + x * px, y0 + y * px, px, px, C_BG);
+// ---- the networks around: one card per network (name, lock, signal) ----
+static int listPitch() { return ui::landscape() ? 36 : 40; }
+int connListRows() {
+  return (ui::tft().height() - 48 - CONTENT_Y) / listPitch(); // 4 lying, 5 standing
+}
+static ui::Rect netRow(int i) {
+  return {6, CONTENT_Y + i * listPitch(), ui::tft().width() - 12, listPitch() - 4};
+}
+int connNetAt(const ConnView &v, int x, int y) {
+  if (v.scanning)
+    return -1;
+  for (int i = 0; i < connListRows(); i++) {
+    int k = v.page * connListRows() + i;
+    if (k < net::wifisetup::count() && ui::inRect(netRow(i), x, y))
+      return k;
+  }
+  return -1;
 }
 
-// the QR on the left and the network to join on the right (lying down), or
-// the QR on top and the network under it (standing)
-static void drawWifiQr() {
+static void signalBars(int x, int y, int rssi) { // 15 x 12, 1-4 bars lit
+  int lit = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  for (int b = 0; b < 4; b++) {
+    int h = 3 + b * 3;
+    ui::tft().fillRect(x + b * 4, y + 12 - h, 3, h, b < lit ? C_TEXT : C_TRACK);
+  }
+}
+static void lockIcon(int x, int y, uint16_t col) { // 8 x 10: shackle + body
+  ui::tft().drawRect(x + 1, y, 6, 5, col);
+  ui::tft().fillRect(x, y + 4, 8, 6, col);
+}
+
+static void drawWifiList(const ConnView &v) {
   TFT_eSPI &t = ui::tft();
-  bool land = ui::landscape();
-  drawHeader("WiFi", "1/2");
-  g_qrX = land ? 6 : 45, g_qrY = 38, g_qrSide = 150;
-  t.fillRoundRect(g_qrX, g_qrY, g_qrSide, g_qrSide, 6, C_TEXT);
-  esp_qrcode_config_t cfg = ESP_QRCODE_CONFIG_DEFAULT();
-  cfg.display_func = drawQrModules;
-  cfg.qrcode_ecc_level = ESP_QRCODE_ECC_MED;
-  String payload = net::wifisetup::qrPayload();
-  esp_qrcode_generate(&cfg, payload.c_str());
-  if (!land) {
-    line("Escaneie com o celular", 205, C_TEXT);
-    pairLine("rede ", net::wifisetup::apName(), 229);
-    pairLine("senha ", net::wifisetup::apPass(), 253);
-    ui::drawButton(connBottomBtn, "< Voltar", C_BG);
+  int W = t.width(), H = t.height(), rows = connListRows();
+  int n = net::wifisetup::count(), pages = max(1, (n + rows - 1) / rows);
+  char note[12] = "";
+  if (!v.scanning && pages > 1)
+    snprintf(note, sizeof(note), "%d/%d", v.page + 1, pages);
+  drawHeader("WiFi", v.scanning ? "procurando..." : note);
+  if (v.scanning) {
+    ui::drawMascot(t, W / 2 - 30, H / 2 - 50, 5, C_IDLE);
+    line("procurando redes", H / 2 + 10, C_MUTED);
+  } else if (!n) {
+    line("nenhuma rede encontrada", H / 2 - 10, C_TEXT);
+    line("toque em Buscar", H / 2 + 14, C_MUTED);
+  } else {
+    for (int i = 0; i < rows && v.page * rows + i < n; i++) {
+      const net::wifisetup::Net &w = net::wifisetup::net(v.page * rows + i);
+      ui::Rect r = netRow(i);
+      ui::drawPanel(t, r.x, r.y, r.w, r.h, 8, C_BG, C_EDGE);
+      ui::gtextClamp(w.ssid.c_str(), r.x + 10, ui::capMid(&VT25, r.y + r.h / 2), &VT25,
+                     C_TEXT, C_BG, L_BASELINE, r.w - 54);
+      if (!w.open)
+        lockIcon(r.x + r.w - 38, r.y + r.h / 2 - 5, C_MUTED);
+      signalBars(r.x + r.w - 23, r.y + r.h / 2 - 6, w.rssi);
+    }
+  }
+  int half = (W - 18) / 2;
+  connBottomBtn = {6, H - 44, half, 40};
+  connMoreBtn = {12 + half, H - 44, half, 40};
+  ui::drawButton(connBottomBtn, "< Voltar", C_BG);
+  if (!v.scanning) // more networks on the next screenful, else a fresh scan
+    ui::drawButton(connMoreBtn, v.page + 1 < pages ? "Mais >" : "Buscar", C_BG);
+}
+
+// ---- the touch keyboard: 5 rows of 10 units; letters + digits, or symbols.
+//      One layout table feeds both the drawing and the hit test. ----
+struct Key {
+  char c; // a character, or KEY_SHIFT / KEY_MODE / KEY_BACK / KEY_OK
+  uint8_t u; // width in tenths of the screen
+};
+static int rowKeys(uint8_t kb, int row, Key *out) {
+  static const char *const LET[4] = {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.@"};
+  static const char *const SYM[4] = {"1234567890", "!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?"};
+  int n = 0;
+  if (row == 4) {
+    out[n++] = {KEY_MODE, 2};
+    if (kb == 2) { // the two symbols the rows above have no room for
+      out[n++] = {'`', 1};
+      out[n++] = {'~', 1};
+      out[n++] = {' ', 2};
+    } else {
+      out[n++] = {' ', 4};
+    }
+    out[n++] = {KEY_BACK, 2};
+    out[n++] = {KEY_OK, 2};
+    return n;
+  }
+  if (row == 3 && kb != 2)
+    out[n++] = {KEY_SHIFT, 1};
+  for (const char *p = (kb == 2 ? SYM : LET)[row]; *p; p++)
+    out[n++] = {kb == 1 ? (char)toupper(*p) : *p, 1};
+  return n;
+}
+static int fieldH() { return ui::landscape() ? 30 : 36; }
+static ui::Rect keyRect(int row, int col, int units) {
+  TFT_eSPI &t = ui::tft();
+  int y0 = CONTENT_Y + fieldH() + 6, rowH = (t.height() - 2 - y0) / 5,
+      u = (t.width() - 4) / 10;
+  return {2 + col * u + 1, y0 + row * rowH + 1, units * u - 2, rowH - 2};
+}
+int connKeyAt(const ConnView &v, int x, int y) {
+  Key keys[12];
+  for (int row = 0; row < 5; row++) {
+    int n = rowKeys(v.kb, row, keys), col = 0;
+    for (int i = 0; i < n; col += keys[i++].u)
+      if (ui::inRect(keyRect(row, col, keys[i].u), x, y))
+        return (uint8_t)keys[i].c;
+  }
+  return 0;
+}
+
+static void drawKeyboard(const ConnView &v) {
+  TFT_eSPI &t = ui::tft();
+  Key keys[12];
+  for (int row = 0; row < 5; row++) {
+    int n = rowKeys(v.kb, row, keys), col = 0;
+    for (int i = 0; i < n; col += keys[i++].u) {
+      ui::Rect r = keyRect(row, col, keys[i].u);
+      char c = keys[i].c, one[2] = {c, 0};
+      const char *label = one;
+      bool lit = (c == KEY_SHIFT && v.kb == 1) || c == KEY_OK;
+      if (c == KEY_SHIFT) label = "Aa";
+      else if (c == KEY_MODE) label = v.kb == 2 ? "abc" : "#+=";
+      else if (c == KEY_BACK) label = "<-";
+      else if (c == KEY_OK) label = "OK";
+      else if (c == ' ') label = "espaço";
+      uint16_t fill = lit ? C_CORAL : C_BG;
+      ui::drawPanel(t, r.x, r.y, r.w, r.h, 5, fill, c < ' ' ? C_BTN : C_EDGE);
+      ui::gtextClamp(label, r.x + r.w / 2, ui::capMid(&VT25, r.y + r.h / 2), &VT25,
+                     lit ? C_BG : C_TEXT, fill, C_BASELINE, r.w - 2);
+    }
+  }
+}
+
+// the password typed so far, its tail when it outgrows the field, a cursor
+static void drawPassField(const ConnView &v) {
+  TFT_eSPI &t = ui::tft();
+  int W = t.width(), h = fieldH();
+  connBackBtn = {6, CONTENT_Y, 36, h};
+  ui::drawButton(connBackBtn, "<", C_BG);
+  int x = 48, w = W - x - 6;
+  ui::drawPanel(t, x, CONTENT_Y, w, h, 6, C_BG, C_CORAL);
+  int cy = ui::capMid(&VT25, CONTENT_Y + h / 2);
+  if (!v.pass.length()) {
+    ui::gtext("digite a senha_", x + 8, cy, &VT25, C_DIM, C_BG, L_BASELINE);
     return;
   }
-  int x = 168;
-  text("Escaneie com", x, 52, &VT25, C_TEXT);
-  text("o celular", x, 76, &VT25, C_TEXT);
-  text("rede", x, 110, &VT20, C_MUTED);
-  text(net::wifisetup::apName(), x, 128, &VT20, C_TEXT);
-  text("senha", x, 156, &VT20, C_MUTED);
-  text(net::wifisetup::apPass(), x, 178, &VT25, C_CORAL);
-  ui::drawButton(connBottomBtn, "< Voltar", C_BG);
+  String shown = v.pass + "_";
+  while (shown.length() > 1 && ui::textW(shown.c_str(), &VT25) > w - 16)
+    shown.remove(0, 1);
+  ui::gtext(shown.c_str(), x + 8, cy, &VT25, C_TEXT, C_BG, L_BASELINE);
 }
 
-static void drawWifiPhone(const ConnView &v) {
+static void drawWifiPass(const ConnView &v, bool full) {
+  if (full) {
+    drawHeader("Senha", v.ssid.c_str(), C_TEXT);
+    drawKeyboard(v);
+  }
+  drawPassField(v);
+}
+
+// joining: Clawd and the network's name; or the network refused the CYD
+static void drawWifiJoin(const ConnView &v) {
   TFT_eSPI &t = ui::tft();
-  net::AppState &s = net::hub.state();
-  int W = t.width();
+  int W = t.width(), cy = ui::landscape() ? 128 : 160;
   t.fillScreen(C_BG);
-  drawHeader("WiFi", "2/2");
-  const String &chosen = net::wifisetup::chosen();
-  bool submitted = chosen.length() > 0;
-  bool joined = submitted || net::wifisetup::phoneJoined();
-  int state[3] = {joined ? 2 : 1, submitted ? 2 : (joined ? 1 : 0),
-                  s.wifi == "up" && submitted ? 2 : (submitted ? 1 : 0)};
-  static const char *const LABEL[3] = {"Celular conectado", "Escolha sua rede",
-                                       "Entrar na rede"};
-  bool land = ui::landscape();
-  int pitch = land ? 40 : 46, rh = land ? 34 : 40; // the three step rows
-  for (int i = 0; i < 3; i++) {
-    int y = (land ? 36 : 38) + i * pitch;
-    ui::drawPanel(t, 6, y, W - 12, rh, 8, C_BG, state[i] == 1 ? C_CORAL : C_EDGE);
-    stepBox(16, y + (rh - 16) / 2, state[i]);
-    ui::gtext(LABEL[i], 42, ui::capMid(&VT25, y + rh / 2), &VT25,
-              state[i] ? C_TEXT : C_DIM, C_BG, L_BASELINE);
-  }
-  if (!land) { // standing: centred VT25 lines under the steps
-    if (v.wifiFailed) {
-      line("não entrou na rede", 194, C_NO);
-      line("confira a senha e", 218, C_MUTED);
-      line("tente de novo", 242, C_MUTED);
-    } else if (submitted) {
-      line("entrando em", 206, C_MUTED);
-      line(chosen.c_str(), 232, C_CORAL);
-    } else {
-      line("a página abre sozinha", 194, C_MUTED);
-      line("no celular, ou acesse", 218, C_MUTED);
-      line("192.168.4.1", 246, C_CORAL);
-    }
-  } else if (v.wifiFailed) {
-    text("não entrou na rede: confira a senha", 10, 166, &VT20, C_NO);
-    text("e tente de novo", 10, 184, &VT20, C_MUTED);
-  } else if (submitted) {
-    text("entrando em", 10, 166, &VT20, C_MUTED);
-    text(chosen.c_str(), 10, 184, &VT20, C_CORAL);
+  drawHeader("WiFi", "");
+  ui::drawMascot(t, W / 2 - 30, cy - 76, 5, v.wifiFailed ? C_IDLE : C_CORAL);
+  if (v.wifiFailed) {
+    line("não entrou na rede", cy, C_NO);
+    line("confira a senha", cy + 24, C_MUTED);
   } else {
-    text("a página abre sozinha no celular, ou", 10, 166, &VT20, C_MUTED);
-    text("acesse", 10, 184, &VT20, C_MUTED);
-    text("192.168.4.1", 10 + ui::textW("acesse ", &VT20), 184, &VT20, C_CORAL);
+    line("entrando em", cy, C_MUTED);
+    line(v.ssid.c_str(), cy + 24, C_CORAL);
   }
-  ui::drawButton(connBottomBtn, v.wifiFailed ? "Tentar de novo" : "Cancelar",
+  ui::drawButton(connBottomBtn, !v.wifiFailed ? "Cancelar"
+                                : v.pass.length() ? "Corrigir senha" : "Voltar",
                  C_BG);
 }
 
 // Clawd and "Conectado" on the left, where the CYD now is on the right
-static void drawDone(const ConnView &) {
+static void drawDone(const ConnView &v) {
   TFT_eSPI &t = ui::tft();
   net::AppState &s = net::hub.state();
   drawHeader("Conexão", "WiFi");
@@ -240,7 +313,7 @@ static void drawDone(const ConnView &) {
     t.fillRect(89, 100, 62, 3, C_LINE);
     ui::gtext("Conectado", t.width() / 2, ui::capMid(&Silk24, 132), &Silk24, C_CORAL,
               C_BG, C_BASELINE);
-    pairLine("rede ", net::wifisetup::chosen().c_str(), 168);
+    pairLine("rede ", v.ssid.c_str(), 168);
     pairLine("IP ", s.ip.c_str(), 192);
     line("o PC encontra a CYD", 222, C_MUTED);
     line("sozinho pela rede", 246, C_MUTED);
@@ -253,7 +326,7 @@ static void drawDone(const ConnView &) {
             C_BASELINE);
   int x = 168;
   text("rede", x, 54, &VT20, C_MUTED);
-  text(net::wifisetup::chosen().c_str(), x, 74, &VT25, C_TEXT);
+  text(v.ssid.c_str(), x, 74, &VT25, C_TEXT);
   text("IP", x, 104, &VT20, C_MUTED);
   text(s.ip.c_str(), x, 124, &VT25, C_TEXT);
   text("o PC encontra a", x, 156, &VT20, C_MUTED);
@@ -266,17 +339,20 @@ void renderConnect(const ConnView &v, bool full) {
   connWifiBtn = ui::landscape() ? ui::Rect{6, 92, 151, 96} : ui::Rect{6, 150, 228, 52};
   CABLE_CARD = ui::landscape() ? ui::Rect{163, 92, 151, 96} : ui::Rect{6, 208, 228, 52};
   connBottomBtn = {6, t.height() - 44, t.width() - 12, 40};
-  if (full && v.step != CONN_WIFI_PHONE)
+  if (full && v.step != CONN_WIFI_JOIN)
     t.fillScreen(C_BG);
   switch (v.step) {
   case CONN_CHOOSE:
     if (full) drawChoose();
     break;
-  case CONN_WIFI_QR:
-    if (full) drawWifiQr();
+  case CONN_WIFI_LIST:
+    if (full) drawWifiList(v);
     break;
-  case CONN_WIFI_PHONE: // only repainted when one of its steps moved
-    drawWifiPhone(v);
+  case CONN_WIFI_PASS: // typing repaints only the field
+    drawWifiPass(v, full);
+    break;
+  case CONN_WIFI_JOIN: // repainted whole when it fails
+    drawWifiJoin(v);
     break;
   case CONN_DONE:
     if (full) drawDone(v);

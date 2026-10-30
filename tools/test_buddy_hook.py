@@ -204,7 +204,7 @@ class _Worker:
 
 
 class TestHookToBridge(_TmpDir):
-    """main() / _ask_decision() through the socket client into the real
+    """main() / the notices through the socket client into the real
     bridge Handler (device side faked)."""
 
     def setUp(self):
@@ -349,22 +349,27 @@ class TestHookToBridge(_TmpDir):
         self.assertNotIn("budget", d)
         self.assertEqual(d.get("fx"), "celebrate")
 
-    def test_ask_roundtrip(self):
-        self._connect()
-        threading.Timer(0.3, self.link.decisions.set_from_notify,
-                        [b'{"askId":1,"decision":"deny"}']).start()
-        self.assertEqual(bh._ask_decision(self.host, "t", "Bash", False, 5),
-                         "deny")
+    QS = [{"question": "Qual é a opção?", "header": "Decisão",
+           "options": [{"label": "Sim"}, {"label": "Não"}, {"label": "Talvez"}]}]
 
-    def test_ask_fails_open_when_a_prompt_is_pending(self):
+    def _hook(self, evt, *argv):
+        out = io.StringIO()
+        with mock.patch.object(bh.sys, "argv", ["buddy_hook.py"] + list(argv)), \
+                mock.patch.object(bh.sys, "stdout", out):
+            self.assertEqual(self._run(evt), 0)
+        return out.getvalue()
+
+    def test_permission_is_a_notice_and_claude_asks_at_once(self):
+        self._cfg()
         self._connect()
-        self.assertTrue(self.link.asks.try_begin())  # someone else's prompt
         t0 = time.time()
-        self.assertEqual(bh._ask_decision(self.host, "t", "Bash", False, 5), "")
-        self.assertLess(time.time() - t0, 1.0)  # refused at once, no polling
-
-    def test_ask_fails_open_when_device_away(self):
-        self.assertEqual(bh._ask_decision(self.host, "t", "Bash", False, 5), "")
+        out = self._hook({"hook_event_name": "PermissionRequest", "tool_name": "Bash"})
+        self.assertEqual(out, "")  # no decision: Claude shows its own prompt
+        self.assertLess(time.time() - t0, 1.0)  # no waiting on a tap
+        d = self.link.worker.sent[0]["d"]
+        self.assertEqual(d["tool"], "Bash")
+        self.assertEqual(d["c"], "")  # no tool_input: no command line
+        self.assertIsInstance(d["ts"], int)  # lets the device close it later
 
     def test_ask_detail_is_the_line_worth_reading(self):
         self.assertEqual(bh._ask_detail({"command": "git  push\norigin main"}),
@@ -375,13 +380,10 @@ class TestHookToBridge(_TmpDir):
         self.assertEqual(bh._ask_detail({"todos": []}), "")
         self.assertEqual(bh._ask_detail(None), "")
 
-    def _answer_later(self, decision, pick=0, delay=0.3):
-        msg = {"askId": 1, "decision": decision, "pick": pick}
-        threading.Timer(delay, self.link.decisions.set_from_notify,
-                        [json.dumps(msg).encode()]).start()
-
-    QS = [{"question": "Qual é a opção?", "header": "Decisão",
-           "options": [{"label": "Sim"}, {"label": "Não"}, {"label": "Talvez"}]}]
+    def test_notice_without_device_is_harmless(self):
+        self._cfg()
+        self.assertEqual(self._hook({"hook_event_name": "PermissionRequest",
+                                     "tool_name": "Bash"}), "")
 
     def test_screen_text_keeps_latin1_and_folds_the_rest(self):
         self.assertEqual(bh._screen_text("  Qual é   a opção? ✓ ", 150), "Qual é a opção?")
@@ -390,60 +392,38 @@ class TestHookToBridge(_TmpDir):
         self.assertEqual(len(bh._screen_text("x" * 99, 40)), 40)
 
     def test_long_accented_question_fits_the_envelope(self):
-        self._connect()
-        self._answer_later("answer", pick=1)
         qs = [{"question": "ção " * 150, "options": [{"label": "é" * 40}] * 4}]
-        self.assertIsNotNone(bh._answer_questions(self.host, "t", qs, False, 5))
-        d = self.link.worker.sent[0]["d"]
+        d = bh._question_prompt(qs)
         self.assertLessEqual(len(json.dumps(d)), bh.PAYLOAD_MAX)
-        self.assertGreater(len(d["q"]), 150)  # long questions now go (mostly) whole
-
-    def test_question_roundtrip_maps_pick_to_original_label(self):
-        self._connect()
-        self._answer_later("answer", pick=2)  # bit 1 -> second option
-        self.assertEqual(bh._answer_questions(self.host, "t", self.QS, False, 5),
-                         {"Qual é a opção?": "Não"})
-        d = self.link.worker.sent[0]["d"]
-        self.assertEqual((d["q"], d["h"], d["o"], d["m"]),
-                         ("Qual é a opção?", "Decisão", ["Sim", "Não", "Talvez"],
-                          False))
-
-    def test_multiselect_joins_labels(self):
-        self._connect()
-        self._answer_later("answer", pick=5)  # options 0 and 2
-        qs = [dict(self.QS[0], multiSelect=True)]
-        self.assertEqual(bh._answer_questions(self.host, "t", qs, False, 5),
-                         {"Qual é a opção?": "Sim, Talvez"})
+        self.assertGreater(len(d["q"]), 150)  # long questions go (mostly) whole
 
     def test_step_survives_a_long_header(self):
-        self._connect()
-        self._answer_later("deny")  # first question only
         qs = [dict(self.QS[0], header="Métricas de uso")] * 2
-        self.assertIsNone(bh._answer_questions(self.host, "t", qs, False, 5))
-        self.assertEqual(self.link.worker.sent[0]["d"]["h"], "Métric 1/2")
+        self.assertEqual(bh._question_prompt(qs)["h"], "Métric 1/2")
 
-    def test_terminal_tap_falls_open(self):
-        self._connect()
-        self._answer_later("deny")
-        self.assertIsNone(bh._answer_questions(self.host, "t", self.QS, False, 5))
-
-    def test_ask_mode_prints_updated_input(self):
+    def test_ask_mode_shows_the_question_and_prints_nothing(self):
         self._cfg()
         self._connect()
-        self._answer_later("answer", pick=1)
-        evt = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
-               "tool_input": {"questions": self.QS}}
-        out = io.StringIO()
-        with mock.patch.object(bh.sys, "argv", ["buddy_hook.py", "ask"]), \
-                mock.patch.object(bh.sys, "stdout", out):
-            self.assertEqual(self._run(evt), 0)
-        h = json.loads(out.getvalue())["hookSpecificOutput"]
-        self.assertEqual((h["hookEventName"], h["permissionDecision"]),
-                         ("PreToolUse", "allow"))
-        self.assertEqual(h["updatedInput"], {"questions": self.QS,
-                                             "answers": {"Qual é a opção?": "Sim"}})
-        self.assertEqual(self.link.worker.sent[0]["d"]["p"], bh._project({"cwd": os.getcwd()}))
+        out = self._hook({"hook_event_name": "PreToolUse",
+                          "tool_name": "AskUserQuestion",
+                          "tool_input": {"questions": self.QS}}, "ask")
+        self.assertEqual(out, "")  # Claude's own picker takes the answer
+        d = self.link.worker.sent[0]["d"]
+        self.assertEqual((d["q"], d["h"], d["o"], d["tool"]),
+                         ("Qual é a opção?", "Decisão", ["Sim", "Não", "Talvez"],
+                          "AskUserQuestion"))
+        self.assertEqual(d["p"], bh._project({"cwd": os.getcwd()}))
         self.assertIsNone(self.link.slot.take())  # ask mode sends no status event
+
+    def test_tool_events_name_the_event_and_tool(self):
+        self._cfg()
+        self._run({"hook_event_name": "PostToolUse", "tool_name": "Bash"})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertEqual((d["ev"], d["tl"]), ("PostToolUse", "Bash"))
+        self._run({"hook_event_name": "Stop"})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertEqual(d["ev"], "Stop")
+        self.assertNotIn("tl", d)
 
     def test_ask_mode_ignores_other_tools(self):
         self._cfg()
@@ -550,7 +530,7 @@ class TestHookToBridge(_TmpDir):
         spawned = []
         with mock.patch.object(bh, "_spawn_bridge", lambda: spawned.append(1)), \
                 mock.patch.object(bh.time, "sleep", lambda _s: None):
-            self.assertEqual(bh._ask_decision(dead, "t", "Bash", True, 5), "")
+            self.assertFalse(bh._notify(dead, "t", {"tool": "Bash"}, True))
             with self.assertRaises(ConnectionRefusedError):
                 bh._post_event(dead, "t", {}, True)
         self.assertEqual(len(spawned), 2)

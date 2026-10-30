@@ -21,8 +21,8 @@ flowchart LR
 
 - **Hook** (`buddy_hook.py`): roda a cada evento do Claude Code, calcula o estado
   (atividade, tokens do dia lidos do transcript, fila de sessões e subagentes, lista de
-  projetos) e faz `POST /event` no bridge. Os hooks síncronos (`ask`, `PermissionRequest`)
-  fazem `POST /ask` e esperam a resposta em `GET /decision`. Se não houver bridge, o hook
+  projetos) e faz `POST /event` no bridge. Os hooks `ask` e `PermissionRequest` fazem
+  `POST /ask` (um aviso na placa) e saem na hora: a resposta é dada no próprio Claude. Se não houver bridge, o hook
   sobe o bridge e o companion (com `pythonw.exe`, sem janela) e descarta aquele evento.
 - **Bridge** (`buddy_bridge.py`): um processo por PC, preso na porta 8787 (que é a trava
   de instância única). Procura a placa pelo USB e depois pelo WiFi, manda o último estado
@@ -97,13 +97,15 @@ a NVS, que não mudou de lugar. Daí em diante dá para atualizar pelo WiFi. O f
 | `touchcal` | blob | calibração do toque (marcada por orientação: `CYD1` em pé, `CYD2` deitada) |
 | `stats`, `hist` | blob | último retrato dos números e histórico de 30 dias |
 | `dnd`, `bright`, `adim` | int | silêncio, brilho, brilho automático |
-| `batt` | int | 1 tem bateria, 0 só no cabo (padrão) |
+| `batt` | int | 2 bateria e fio do carregador no IO35, 1 tem bateria, 0 só no cabo (padrão) |
 | `bcap`, `bused`, `bdied` | int | medidor de bateria por software |
 
 A CYD não tem como ler a tensão da bateria: a carga do topo é uma **estimativa** (consumo
 contado no tempo, calibrado quando a bateria acaba de verdade). Com o cabo USB ligado a um
 PC (link `USB` ativo), ou numa placa sem bateria, o topo mostra uma pilha com `USB` e a
-estimativa sobe como se carregasse. Um carregador de tomada (sem dados) não é detectado.
+estimativa sobe como se carregasse. Um carregador de tomada (sem dados) só é detectado com
+um fio do 5 V do carregador ao IO35 (divisor 100k/100k, `batt` 2, ver INSTALACAO.md): aí a
+pilha fica verde e enche em animação, e a estimativa sobe do mesmo jeito.
 
 O assistente grava uma NVS nova só com `token` e `rot`; a atualização não toca na NVS.
 
@@ -111,8 +113,8 @@ O assistente grava uma NVS nova só com `token` e `rot`; a atualização não to
 
 - `main.cpp`: o loop (toque, telas abertas, temporizadores, LED, sono).
 - `net/hub.*`: fila de mensagens, `AppState`, `sendInfo`, decisões; `usb_link`,
-  `wifi_link` (TCP 8788 + mDNS `claude-cyd.local`), `wifi_setup` (rede própria + portal
-  + QR).
+  `wifi_link` (TCP 8788 + mDNS `claude-cyd.local`), `wifi_setup` (busca das redes para a
+  tela de WiFi).
 - `screens/`: `deck` (agentes), `home` (projeto), `ask` (pergunta e permissão), `usage`,
   `settings`, `stats_panel`, `connect`, `layout` (botões e cabeçalho por orientação).
 - `render/character.*`: toca os GIFs do Clawd (190×140) dentro de uma região que muda

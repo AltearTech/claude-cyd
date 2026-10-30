@@ -65,7 +65,10 @@ ROTATIONS = ((1, "Deitada (320×240, cabo USB à direita)"),
 ROT_NAME = {1: "deitada", 0: "em pé", 3: "deitada, de ponta-cabeça",
             2: "em pé, de ponta-cabeça"}
 BATTERY = ((0, "Não tem: fica sempre no cabo (o topo mostra USB)"),
-           (1, "Tem bateria (o topo mostra a carga longe do cabo)"))  # NVS / info "batt"
+           (1, "Tem bateria (o topo mostra a carga longe do cabo)"),
+           (2, "Tem bateria e o fio do carregador no IO35 (mostra carregando na tomada)"))
+# NVS / info "batt"; 2 needs this firmware
+CHARGER_SINCE = "1.7.0"
 
 
 # ---- the icon: Clawd, as on the CYD (pixel art, 12 x 7 cells) ---------------
@@ -270,7 +273,8 @@ def board_facts(dev):
     wifi = dev.get("wifi")
     return [("Versão", dev.get("ver") or ("antiga" if dev else "-")),
             ("Tela", ROT_NAME.get(dev.get("rot"), "-")),
-            ("Bateria", {0: "no cabo", 1: "tem bateria"}.get(dev.get("batt"), "-")),
+            ("Bateria", {0: "no cabo", 1: "tem bateria",
+                         2: "bateria e carregador"}.get(dev.get("batt"), "-")),
             ("Atualiza", ("pelo WiFi" if wifi_target(dev) else "pelo cabo") if dev else "-"),
             ("MAC", dev.get("mac") or "-"),
             ("WiFi", dev["ip"] if wifi == "up" and dev.get("ip") else
@@ -1249,9 +1253,17 @@ class Settings:
                          "A CYD está reiniciando %s." % ROT_NAME[rot], "A tela já está assim.")
 
     def apply_batt(self):
+        import buddy_setup as bs
         on = self.batt.get()
+        dev = board_info(self.app.last)
+        if on == 2 and dev and bs.is_older(dev.get("ver"), CHARGER_SINCE):
+            # an older board drops a 2 without a word
+            self.board_msg.set("Esta placa ainda não lê o carregador: atualize a CYD "
+                               "primeiro (versão %s ou mais nova)." % CHARGER_SINCE)
+            return
         self.apply_board("batt", on, "/battery", "1.2.0",
-                         "Pronto: a CYD %s." % ("conta a carga longe do cabo" if on else
+                         "Pronto: a CYD %s." % ("mostra carregando na tomada" if on == 2 else
+                                                "conta a carga longe do cabo" if on else
                                                 "mostra USB no topo"),
                          "A CYD já está assim.")
 

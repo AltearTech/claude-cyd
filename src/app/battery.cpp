@@ -20,8 +20,12 @@ static const float MA_BL_FULL = 95.0f;      // backlight's own draw at 100%
 static const float MA_SLEEP = 10.0f;        // deep sleep incl. boost idle draw
 static const float MA_CHARGE = 500.0f;      // a cell charging from the cable (guess)
 static const float USABLE_MAH = CAPACITY_MAH * USABLE_FRACTION;
-static bool g_hasBatt = false; // NVS "batt": a cell is fitted (the PC says so)
+static const int CHG_PIN = 35;     // P3; a 100k/100k divider gives ~2.5 V on a charger
+static const int CHG_ADC_ON = 1500; // of 4095 (~1.2 V): well clear of 0 and 2.5 V
+static int g_mode = 0;         // NVS "batt": 0 none, 1 a cell, 2 a cell + the IO35 wire
+static bool g_hasBatt = false; // a cell is fitted (the PC says so)
 static bool g_onUsb = false;   // the USB data link is up
+static bool g_charger = false; // IO35 sees the charger's 5 V
 
 static hal::Storage *g_store = nullptr;
 static float g_used = 0;      // mAh consumed since the last "charged" mark
@@ -48,19 +52,26 @@ static bool g_wifi = false; // the WiFi radio is on (joining or joined)
 
 void setWifi(bool on) { g_wifi = on; }
 
-void setHasBattery(bool on) {
-  if (on == g_hasBatt)
+void setMode(int mode) {
+  if (mode == g_mode)
     return;
-  g_hasBatt = on;
-  if (on)
+  if (!g_hasBatt && mode)
     g_used = 0; // it lived on the cable until now: take the cell as charged
+  g_mode = mode;
+  g_hasBatt = mode != 0;
   if (g_store)
-    g_store->putInt("batt", on ? 1 : 0);
+    g_store->putInt("batt", mode);
   saveIfChanged(true);
 }
+int mode() { return g_mode; }
 bool hasBattery() { return g_hasBatt; }
-void setOnUsb(bool on) { g_onUsb = on; }
+void setOnUsb(bool on) {
+  g_onUsb = on;
+  // without the wire IO35 floats (no internal pull-down): read it only in mode 2
+  g_charger = g_mode == 2 && analogRead(CHG_PIN) > CHG_ADC_ON;
+}
 bool onCable() { return !g_hasBatt || g_onUsb; }
+bool charging() { return g_hasBatt && g_charger && !g_onUsb; }
 
 static float drawMa(bool screenOn, int brightPct) {
   float base = MA_BASE + (g_wifi ? MA_WIFI : 0.0f);
@@ -69,7 +80,8 @@ static float drawMa(bool screenOn, int brightPct) {
 
 void begin(hal::Storage &storage) {
   g_store = &storage;
-  g_hasBatt = storage.getInt("batt", 0) != 0;
+  g_mode = storage.getInt("batt", 0);
+  g_hasBatt = g_mode != 0;
   int cap = storage.getInt("bcap", 0); // learned capacity, mAh x 10
   g_usable = cap > 0 ? cap / 10.0f : USABLE_MAH;
   g_used = storage.getInt("bused", 0) / 10.0f; // stored as mAh x 10
@@ -127,7 +139,7 @@ void tick(uint32_t now, bool screenOn, int brightPct) {
   g_lastTick = now;
   if (!g_hasBatt)
     return; // no cell: nothing to count
-  if (g_onUsb) { // the cable powers the board and charges the cell
+  if (g_onUsb || g_charger) { // the cable / charger powers the board and charges the cell
     g_used -= MA_CHARGE * dt / 3600000.0f;
     if (g_used < 0)
       g_used = 0;

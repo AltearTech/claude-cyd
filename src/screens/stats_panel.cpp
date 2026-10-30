@@ -77,6 +77,8 @@ void renderStats(bool full) {
   row("Sessão", String(b));
   if (!app::battery::hasBattery())
     snprintf(b, sizeof(b), "no cabo");
+  else if (app::battery::charging())
+    snprintf(b, sizeof(b), "carregando ~%d%%", app::battery::percent());
   else if (app::battery::onCable())
     snprintf(b, sizeof(b), "USB ~%d%%", app::battery::percent()); // charging
   else

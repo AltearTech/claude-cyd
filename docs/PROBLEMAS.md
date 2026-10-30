@@ -81,12 +81,19 @@ O toque é lido uma vez por volta do loop. O `status` mostra a volta mais lenta
 (`volta mais lenta do loop`); acima de ~150 ms enquanto o Claude trabalha, há algum
 redesenho pesado. A tela de agentes só redesenha os quadrados que mudaram.
 
-## O celular não entra na rede da CYD
+## A rede de casa não aparece na lista da CYD
 
-- A rede `Claude-CYD-XXXX` só existe enquanto a tela de WiFi pelo celular está aberta.
-- Enquanto o portal está aberto, a placa para de tentar a rede antiga (senão ela troca de
-  canal e o celular cai). Se mesmo assim não entrar, feche e abra de novo.
-- A rede de casa precisa ser 2,4 GHz.
+- A rede precisa ser 2,4 GHz (o ESP32 não fala 5 GHz) e não pode ser oculta.
+- Toque em **Mais >** até o fim e depois em **Buscar** para procurar de novo.
+- Enquanto a lista está aberta, a placa para de tentar a rede antiga (senão a busca volta
+  vazia). Ao sair, ela volta a tentar.
+- Sem jeito: com a placa no cabo, configure pelo PC (**Configurações > WiFi da CYD**).
+
+## A CYD entrou no WiFi, mas o PC demora a achar
+
+- O PC tenta a cada 5 s logo depois de abrir o Claude e depois a cada 20 s. Se o IP da
+  placa mudou, ele procura `claude-cyd.local`; se a sua rede bloqueia mDNS, fixe o IP no
+  roteador ou informe `"device"` no `buddy.json`.
 
 ## Os medidores de uso não aparecem
 

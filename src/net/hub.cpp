@@ -65,6 +65,15 @@ static void applyEvent(JsonVariant d) {
     return;
   if (ts > s.lastTs)
     s.lastTs = ts;
+  // Claude moved past the notice on screen: the answer was given there. Not on
+  // a Notification (Claude reminding about that same prompt), the asking
+  // call's own PreToolUse (its async hook races the ask), nor another tool
+  // finishing alongside it (parallel calls).
+  const char *ev = d["ev"] | "";
+  bool same = s.askTool == (const char *)(d["tl"] | "");
+  if (ts > s.askTs && strcmp(ev, "Notification") &&
+      !(same && !strcmp(ev, "PreToolUse")) && !(!same && !strcmp(ev, "PostToolUse")))
+    s.askDone = s.askId;
   s.total = d["total"] | s.total;
   s.running = d["running"] | 0;
   if (d["msg"].is<const char *>())
@@ -155,9 +164,6 @@ static void applyEvent(JsonVariant d) {
   s.dirty = true;
 }
 
-// "ask" envelope -> show the Allow/Deny prompt (or, with "q", a question and its
-// options); the decision goes back out on every live link (the bridge relays it
-// to the polling hook).
 // "subs" envelope -> the open project's subagents screen:
 // {"p","c","n","t":[[kind m/s, demand, name, act, working, waiting, tools, age s,
 // [[tool, target, state, age s], ...]], ...]}
@@ -198,20 +204,20 @@ static void applySubs(JsonVariant d) {
   s.dirty = true;
 }
 
+// "ask" envelope -> a notice of the permission prompt (or, with "q", the
+// question and its options) Claude is showing
 static void applyAsk(JsonVariant d) {
   g_state.askTool = (const char *)(d["tool"] | "this tool");
+  g_state.askTs = d["ts"] | (long long)0;
   g_state.askCmd = (const char *)(d["c"] | "");
   g_state.askQ = (const char *)(d["q"] | "");
   g_state.askHead = (const char *)(d["h"] | "");
   g_state.askProj = (const char *)(d["p"] | "");
-  g_state.askMulti = d["m"] | false;
   g_state.askOptN = 0;
   for (JsonVariant o : d["o"].as<JsonArray>())
     if (g_state.askOptN < 4)
       g_state.askOpt[g_state.askOptN++] = (const char *)(o | "");
-  g_state.pick = 0;
   g_state.askId++;
-  g_state.decision = ""; // reset; undecided until a tap
   g_state.dirty = true;
 }
 
@@ -388,9 +394,10 @@ void Hub::loop() {
       if (r >= 0 && r <= 3)
         g_state.rotReq = r;
     } else if (!strcmp(kind, "batt")) {
-      // {"batt": 0 | 1}: is a battery fitted? main.cpp saves it and answers
+      // {"batt": 0 | 1 | 2}: no cell, a cell, a cell + the charger wire on
+      // IO35; main.cpp saves it and answers
       int b = env["d"]["batt"] | -1;
-      if (b == 0 || b == 1)
+      if (b >= 0 && b <= 2)
         g_state.battReq = b;
     } else if (!strcmp(kind, "ping")) {
       if (from) // liveness (seen() above); the reply keeps heap / lmax fresh
@@ -413,19 +420,6 @@ void Hub::loop() {
     g_state.linkUp = links[0] != 0;
     g_state.netSeq++;
     g_state.dirty = true;
-  }
-
-  // push a fresh Allow/Deny (or answer + picked options) out on every live link
-  static uint32_t lastPushed = 0;
-  if (g_state.decidedId == g_state.askId && g_state.decidedId != lastPushed &&
-      g_state.decision.length()) {
-    lastPushed = g_state.decidedId;
-    char j[96];
-    snprintf(j, sizeof(j),
-             "{\"t\":\"decision\",\"askId\":%lu,\"decision\":\"%s\",\"pick\":%u}",
-             (unsigned long)g_state.decidedId, g_state.decision.c_str(),
-             (unsigned)g_state.pick);
-    broadcast(j);
   }
 }
 
