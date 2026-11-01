@@ -2,13 +2,14 @@
 #include "home.h"
 #include "layout.h"
 #include "net/hub.h"
+#include "pet.h"
 #include "ui/text.h"
 #include "ui/theme.h"
 #include <time.h>
 
 namespace screens {
 
-ui::Rect deckHomeBtn, deckNextBtn; // set by deckLayout()
+ui::Rect deckHomeBtn, deckPetBtn, deckNextBtn; // set by deckLayout() + drawBottomBar()
 
 // the grid under the header, above the bottom bar: 3 x 2 tiles of 100 x 74
 // lying down, 2 x 3 of 113 x 74 standing
@@ -19,9 +20,8 @@ static void deckLayout() {
   bool land = ui::landscape();
   TILE_W = land ? 100 : 113;
   COLS = land ? 3 : 2;
-  deckHomeBtn = {GRID_X, barY, W - 2 * GRID_X, 40};
-  int nw = (W - 2 * GRID_X - GAP_X) / 2; // "Próx" takes the right half
-  deckNextBtn = {W - GRID_X - nw, barY, nw, 40};
+  deckHomeBtn = {GRID_X, barY, W - 2 * GRID_X, 40}; // widths: drawBottomBar()
+  deckPetBtn = deckNextBtn = deckHomeBtn;
 }
 // Clawd in a tile: 24 x 14 in its top-left corner, his subagents beside him
 static const int S = 2, MASCOT_Y = 6;
@@ -222,17 +222,43 @@ static int pageViews(int page, TileView *v) {
   return n;
 }
 
-// "Métricas" with a bar-chart icon; "Próx" with the page counter after it
+// a bar button's label after its icon (iw px wide, drawn by the caller at the
+// returned x): Silkscreen when both fit, else the narrower VT20 and no icon
+static int barLabel(const ui::Rect &r, const char *label, int iw) {
+  int cy = r.y + r.h / 2, lw = ui::textW(label, &Silk16);
+  if (lw + iw + 12 <= r.w) {
+    int x = r.x + (r.w - lw - iw) / 2;
+    ui::gtext(label, x + iw, ui::capMid(&Silk16, cy), &Silk16, C_TEXT, C_BG, L_BASELINE);
+    return x;
+  }
+  ui::gtextClamp(label, r.x + r.w / 2, ui::capMid(&VT20, cy), &VT20, C_TEXT, C_BG, C_BASELINE,
+                 r.w - 8);
+  return -1;
+}
+
+// "Métricas" with a bar-chart icon, "Claudinho" with his face (amber, with a
+// dot, while he needs you), and past one page "Próx" with the page counter
 static void drawBottomBar(TFT_eSPI &t, int page, int pages) {
   t.fillRect(0, deckHomeBtn.y - 4, t.width(), t.height() - deckHomeBtn.y + 4, C_BG);
   bool hasNext = pages > 1;
-  deckHomeBtn.w = hasNext ? deckNextBtn.w : t.width() - 2 * GRID_X;
+  int nb = hasNext ? 3 : 2, bw = (t.width() - 2 * GRID_X - GAP_X * (nb - 1)) / nb;
+  deckHomeBtn.w = deckPetBtn.w = bw;
+  deckPetBtn.x = GRID_X + bw + GAP_X;
+  deckNextBtn.x = GRID_X + 2 * (bw + GAP_X);
+  (hasNext ? deckNextBtn : deckPetBtn).w = t.width() - GRID_X - (hasNext ? deckNextBtn : deckPetBtn).x;
   const ui::Rect &h = deckHomeBtn;
   ui::drawButton(h, "", C_BG);
-  int lw = ui::textW("Métricas", &Silk16), x = h.x + (h.w - lw - 16) / 2, cy = h.y + h.h / 2;
-  for (int b = 0; b < 3; b++) // three bars, 3 px wide, 4 / 7 / 10 px tall
+  int x = barLabel(h, "Métricas", 16), cy = h.y + h.h / 2;
+  for (int b = 0; x >= 0 && b < 3; b++) // three bars, 3 px wide, 4 / 7 / 10 px tall
     t.fillRect(x + b * 4, cy + 5 - (4 + 3 * b), 3, 4 + 3 * b, C_CORAL);
-  ui::gtext("Métricas", x + 16, ui::capMid(&Silk16, cy), &Silk16, C_TEXT, C_BG, L_BASELINE);
+  const ui::Rect &p = deckPetBtn;
+  bool need = screens::petAlertWord() != nullptr;
+  ui::drawButton(p, "", C_BG, C_TEXT, need ? C_AMBER : C_BTN);
+  x = barLabel(p, "Claudinho", 30);
+  if (x >= 0)
+    ui::drawMascot(t, x, cy - 7, 2, C_CORAL);
+  if (need)
+    t.fillCircle(p.x + p.w - 9, p.y + 8, 4, C_AMBER);
   if (!hasNext)
     return;
   const ui::Rect &n = deckNextBtn;
@@ -342,10 +368,19 @@ void renderDeck(int page, bool full) {
   if (s.projN == 0) {
     int dy = ui::landscape() ? 0 : 40; // standing has 80 px more to centre in
     t.fillRect(0, CONTENT_Y, W, deckHomeBtn.y - 6 - CONTENT_Y, C_BG);
-    ui::drawMascot(t, (W - 72) / 2, 56 + dy, 6, C_IDLE);
+    // Claudinho naps by the clock -- or wakes up, in a balloon, to ask for
+    // what he needs (screens/pet.h)
+    const char *need = screens::petAlertWord();
+    ui::drawMascot(t, (W - 72) / 2, 56 + dy, 6, need ? C_CORAL : C_IDLE);
     t.fillRect(W / 2 - 26, 102 + dy, 52, 3, C_LINE); // his shadow
-    ui::gtext("z", W / 2 + 40, 62 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
-    ui::gtext("z", W / 2 + 52, 50 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
+    if (need) {
+      int bw = ui::textW(need, &Silk16) + 14;
+      t.fillRoundRect(W / 2 + 30, 36 + dy, bw, 20, 6, C_TEXT);
+      ui::gtext(need, W / 2 + 37, ui::capMid(&Silk16, 46 + dy), &Silk16, C_BG, C_TEXT, L_BASELINE);
+    } else {
+      ui::gtext("z", W / 2 + 40, 62 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
+      ui::gtext("z", W / 2 + 52, 50 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
+    }
     if (!drawClock(true)) {
       ui::gtext("Nenhum agente", W / 2, ui::capMid(&Silk16, 132 + dy), &Silk16,
                 C_NAME_IDLE, C_BG, C_BASELINE);

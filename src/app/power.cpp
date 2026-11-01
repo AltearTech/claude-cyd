@@ -3,6 +3,7 @@
 #include "store.h"
 #include "history.h"
 #include "battery.h"
+#include "pet.h"
 #include "ui/text.h"
 #include "ui/theme.h"
 #include "ui/widgets.h"
@@ -16,6 +17,7 @@ void powerOff(hal::Display &display, hal::Touch &touch, hal::Led &led,
   led.off();
   saveStatsIfChanged(storage, true); // persist before deep sleep (wakes as a cold boot)
   historySaveIfChanged(storage, true);
+  storage.putBytes("pet", &pet, sizeof pet); // Claudinho, as he is now
   battery::noteDeepSleep(); // stamp the sleep start so boot can charge the gap
   t.fillScreen(C_BG);
   ui::drawMascot(t, (W - 72) / 2, H / 2 - 80, 6, C_IDLE);

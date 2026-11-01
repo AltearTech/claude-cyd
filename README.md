@@ -25,6 +25,7 @@ o companion para Windows.
 | **Reações**: o Clawd comemora testes que passam, push e commit, e faz careta quando um teste falha | Hora do PC para o relógio da placa |
 | **Atividade**: um quadriculado das últimas 5 semanas (depois de Tendências) | Bateria medida no IO35 (opcional, `batt` 3) |
 | **Relógio** sob o Clawd dormindo quando não há agente; economia com bateria fraca | |
+| **Claudinho**: o mascote como bichinho virtual (comer, brincar, dormir, limpar, remédio, dois jogos, conquistas), com biscoitos ganhos em commits ([regras](docs/CLAUDINHO.md)) | |
 | **Ajustes** (toque longo): silêncio, brilho, estatísticas, calibração do toque | Aviso quando a placa está numa versão antiga |
 
 A placa fala com o PC pelo **cabo USB** ou pelo **WiFi** da casa. Não há Bluetooth.
@@ -75,6 +76,7 @@ Para publicar: compile, rode `python tools\install_pc.py --publish` (copia o bui
 - [Arquitetura](docs/ARQUITETURA.md): componentes, fluxo de dados, arquivos e memória da placa
 - [Protocolo](docs/PROTOCOLO.md): mensagens entre PC e placa e a API HTTP do bridge
 - [Problemas comuns](docs/PROBLEMAS.md): cabo, gravação, terminais abertos, toque, WiFi
+- [Claudinho](docs/CLAUDINHO.md): as telas e as regras do bichinho virtual
 - [tools/HOOKS.md](tools/HOOKS.md): referência dos hooks (do projeto original, em inglês)
 - `docs/DESIGN.md` e `docs/GUIDE.md` descrevem o projeto original (em inglês); partes
   como o Bluetooth não valem mais aqui.

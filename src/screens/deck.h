@@ -18,7 +18,7 @@ void renderDeck(int page, bool full);
 void animateDeck(int page, uint32_t now);
 // the project index under a screen point on this page, or -1
 int deckTileAt(int page, int x, int y);
-extern ui::Rect deckHomeBtn, deckNextBtn;
+extern ui::Rect deckHomeBtn, deckPetBtn, deckNextBtn; // Métricas, Claudinho, Próx
 
 // What a tile shows: a project on the agents page, or a session / subagent on
 // the subagents screen (screens/subs.cpp), drawn the same way.

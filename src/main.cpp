@@ -18,6 +18,7 @@
 #include "app/history.h"
 #include "app/power.h"
 #include "app/battery.h"
+#include "app/pet.h"
 #include "ui/theme.h"
 #include "ui/text.h"
 #include "ui/widgets.h"
@@ -30,6 +31,7 @@
 #include "screens/subs.h"
 #include "screens/usage.h"
 #include "screens/connect.h"
+#include "screens/pet.h"
 #include "net/wifi_setup.h"
 
 using namespace app;
@@ -103,6 +105,7 @@ static bool usageFromDeck = false; // back goes to the deck (else a project's ho
 static bool usageTrends = false;   // showing Tendências, the page before the gauges
 static bool usageMap = false;      // showing Atividade, between Tendências and the gauges
 static bool replyOpen = false;     // Claude's last answer, from the your-turn screen
+static bool petScreen = false;     // Claudinho, the virtual pet ("Claudinho" on the deck)
 static bool askOpen = false;       // notice: a permission prompt / question in Claude
 static uint32_t askShownAt = 0;    // for the auto-dismiss timeout
 static bool connOpen = false;      // connection setup: WiFi on the CYD
@@ -326,6 +329,38 @@ static void runConnect(uint32_t now, bool tap, int tx, int ty) {
   }
 }
 
+// ---- Claudinho's clock (s): the PC's time once it came; before that the time
+//      he was saved at, carried on by the uptime (unplugged, he only pauses) ----
+static uint32_t petBase = 0;
+static uint32_t petSec() {
+  return net::hub.state().clockOk ? (uint32_t)time(nullptr) : petBase + millis() / 1000;
+}
+static int petHour() { // local, -1 before the PC's time
+  const net::AppState &s = net::hub.state();
+  if (!s.clockOk)
+    return -1;
+  long d = ((long)(time(nullptr) + s.tzOff) % 86400 + 86400) % 86400;
+  return d / 3600;
+}
+// shortcut: a whole blob every 10 min (he changes every minute), forced at the
+// natural pauses; NVS wear-levels it
+static void petSave(bool force) {
+  static uint32_t at = 0;
+  if (!force && millis() - at < 600000UL)
+    return;
+  at = millis();
+  storage.putBytes("pet", &app::pet, sizeof app::pet);
+}
+
+static const char *stateName(uint32_t now);
+// back from the pet: Clawd's clip is the screen's again
+static void closePet(uint32_t now) {
+  petScreen = false;
+  petSave(true);
+  if (haveChar)
+    render::character.setState(stateName(now));
+}
+
 static int effectiveBright(); // ambient-light section below
 
 // Screen on: back to full CPU speed and light the backlight. Every wake path
@@ -484,6 +519,7 @@ static void restartNow() {
   saveStatsIfChanged(storage, true);
   historySaveIfChanged(storage, true);
   battery::saveIfChanged(true);
+  petSave(true);
   delay(300); // let the answer leave
   ESP.restart();
 }
@@ -503,7 +539,7 @@ static void pollBattery(uint32_t now) {
   // a USB host means USB power; a dumb charger (no data) only via IO35 (mode 2)
   battery::setOnUsb(net::hub.state().links.indexOf("USB") >= 0);
   battery::tick(now, screenOn, effectiveBright());
-  if (screenOn && !settingsOpen && !statsOpen && !askOpen && !usageOpen && !connOpen)
+  if (screenOn && !settingsOpen && !statsOpen && !askOpen && !usageOpen && !connOpen && !petScreen)
     renderBatteryIfChanged(); // home, Agentes, Subagentes, Execuções: same top-bar cell
   static bool wasLow = false;
   if (lowBattery() != wasLow) { // into / out of the economy: the backlight follows
@@ -568,6 +604,12 @@ void setup() {
   restoreStats(storage);
   historyRestore(storage);
   battery::begin(storage); // software fuel gauge (docs/battery-gauge-spec.md)
+  // Claudinho: as he was saved, or a new egg on a made-up clock (moved onto
+  // the PC's time when it comes, app::petRebase)
+  if (!storage.getBytes("pet", &app::pet, sizeof app::pet) || app::pet.magic != app::PET_MAGIC)
+    app::petReset(1000);
+  app::petSeed(esp_random());
+  petBase = app::pet.t;
   net::hub.state().batt = battery::mode();
   // seed the odometer counters from the restored values so they read true at
   // once instead of rolling up from zero on the first frame after the bridge
@@ -617,6 +659,29 @@ void loop() {
   historyNote(s.date, s.tokens); // per-day ring for the trends card
   historySaveIfChanged(storage, false);
 
+  // ---- Claudinho lives on whatever screen is up ----
+  uint32_t psec = petSec();
+  int phour = petHour();
+  if (s.clockOk && app::pet.t < 1600000000u) // still on the made-up clock
+    app::petRebase(psec);
+  if (petService(now, psec, phour) && deckOpen)
+    deckShown = false; // his bubble / the button's dot changed
+  petSave(false);
+  // a day closed inside the plan's 5-hour limit is worth a biscuit.
+  // shortcut: tracked in RAM, so a restart that day forgoes it
+  static String limDay;
+  static int limMax = -1;
+  static long limTok = 0;
+  if (s.date.length() == 10 && s.date != limDay) {
+    if (limDay.length() && limTok > 0 && limMax >= 0 && limMax < 100)
+      petSay(app::petDayInLimit(limDay.c_str()), now);
+    limDay = s.date;
+    limMax = -1;
+  }
+  if (s.useSession.pct > limMax)
+    limMax = s.useSession.pct;
+  limTok = s.tokens;
+
   // ---- the PC picked a screen orientation ("orient"): keep it, say so, and
   //      restart into it (every layout is chosen at boot) ----
   if (s.rotReq >= 0) {
@@ -645,8 +710,15 @@ void loop() {
   if (s.fxId != lastFxId) {
     lastFxId = s.fxId;
     bool needsYou = s.fx == "attention" || s.fx == "notification";
-    if (needsYou && !connOpen && (deckOpen || usageOpen || s.focus.length())) {
+    // Claudinho reacts to the work: a commit earns a biscuit, tests cheer or worry him
+    if (s.fxLbl == "COMMIT")
+      petSay(app::petCommit(), now);
+    else if (s.fxLbl == "TESTES OK" || s.fxLbl == "TESTE FALHOU")
+      petSay(app::petTests(s.fxLbl == "TESTES OK", psec), now);
+    if (needsYou && !connOpen && (deckOpen || usageOpen || petScreen || s.focus.length())) {
       // Claude needs you: to that project's home, where the alert is
+      if (petScreen)
+        closePet(now);
       deckOpen = deckShown = usageOpen = false;
       closeSubs();
       setFocus(s.project);
@@ -713,6 +785,8 @@ void loop() {
   if (s.actSeq != lastEventSeq) {
     lastEventSeq = s.actSeq;
     lastEventMs = now;
+    if (phour >= 0 && phour < 5) // working past midnight: an achievement
+      app::petLateNight();
   }
   if (s.running > 0 && lastEventMs &&
       now - lastEventMs > actTimeout(s.act.length() ? s.act.c_str() : "busy")) {
@@ -729,6 +803,13 @@ void loop() {
   else if (s.total == 0)
     ctx.sessionStart = 0;
   prevTotal = s.total;
+  // three hours into a session, Claudinho suggests a break (again hourly)
+  static uint32_t breakAt = 0;
+  if (ctx.sessionStart && now - ctx.sessionStart > 3 * 3600000UL &&
+      (!breakAt || now - breakAt > 3600000UL)) {
+    breakAt = now;
+    petSay(app::MSG_BREAK, now);
+  }
 
   pollBootButton(now); // physical key: works with the screen on or off
 
@@ -818,7 +899,7 @@ void loop() {
   //      alone drifts back, a picked project's home stays until its sessions
   //      leave the list ----
   if (!deckOpen && !usageOpen && !connOpen && !settingsOpen && !statsOpen &&
-      !askOpen && !replyOpen && !subsOpen && !runsOpen && !t &&
+      !askOpen && !replyOpen && !subsOpen && !runsOpen && !petScreen && !t &&
       (s.focus.length() ? !net::focusProject()
                         : now - lastInteraction > SCREEN_OFF_MS)) {
     setFocus("");
@@ -913,6 +994,23 @@ void loop() {
     return;
   }
 
+  // ---- Claudinho: his pages take every touch (a hold is a long pet, not
+  //      Settings); leaving goes back to the agents page ----
+  if (petScreen) {
+    if (tap)
+      lastInteraction = now;
+    PetInput in = {tap, !t && wasTouched, t ? tx : heldX, t ? ty : heldY, pressX, pressY, pressStart};
+    bool full = forceRedraw;
+    forceRedraw = false;
+    if (!petLoop(now, psec, phour, in, full)) {
+      closePet(now);
+      deckOpen = true; // deckShown is false: painted in full
+    }
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
   // ---- long-press (hold) opens Settings, from the agents and usage pages too
   //      (their blocks below return early). The release then lands in
   //      Settings, so it can't also pick a tile or count as a swipe. ----
@@ -952,6 +1050,15 @@ void loop() {
     }
     bool closeDeck = false, turn = false;
     int picked = -1;
+    if (tap && inRect(deckPetBtn, tx, ty)) { // Claudinho
+      deckOpen = deckShown = false;
+      petScreen = true;
+      petOpen();
+      lastInteraction = now;
+      wasTouched = t;
+      delay(5);
+      return;
+    }
     if (tap && inRect(deckHomeBtn, tx, ty))
       closeDeck = true;
     else if (tap && pages > 1 && inRect(deckNextBtn, tx, ty))

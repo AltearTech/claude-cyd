@@ -119,7 +119,10 @@ O assistente grava uma NVS nova só com `token` e `rot`; a atualização não to
   `wifi_link` (TCP 8788 + mDNS `claude-cyd.local`), `wifi_setup` (busca das redes para a
   tela de WiFi).
 - `screens/`: `deck` (agentes), `home` (projeto), `ask` (pergunta e permissão), `usage`,
-  `settings`, `stats_panel`, `connect`, `layout` (botões e cabeçalho por orientação).
+  `settings`, `stats_panel`, `connect`, `pet` (o Claudinho), `layout` (botões e cabeçalho
+  por orientação).
+- `app/pet.*`: as regras do Claudinho, sem Arduino (`test/pet_test.cpp` roda no PC); o
+  estado vai inteiro para a NVS (`pet`). Ver [CLAUDINHO.md](CLAUDINHO.md).
 - `render/character.*`: toca os GIFs do Clawd (190×140) dentro de uma região que muda
   com a orientação.
 - `ui/`: texto (sempre transparente, posicionado pela linha de base), fontes geradas por
