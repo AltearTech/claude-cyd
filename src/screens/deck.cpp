@@ -4,6 +4,7 @@
 #include "net/hub.h"
 #include "ui/text.h"
 #include "ui/theme.h"
+#include <time.h>
 
 namespace screens {
 
@@ -261,6 +262,41 @@ static void drawDeckHeader(TFT_eSPI &t, const char *note, uint16_t noteCol, bool
   ui::drawSignal(t, t.width() - 24, 12, net::hub.state().linkUp);
 }
 
+// The resting screen's clock, under the sleeping Clawd: the PC's local time
+// (the bridge's "clock" envelope) and the date. false = no time yet. Repaints
+// only when the minute moved, unless full.
+static bool drawClock(bool full) {
+  static int shownMin = -1;
+  const net::AppState &s = net::hub.state();
+  if (!s.clockOk)
+    return false;
+  time_t now = time(nullptr) + s.tzOff;
+  struct tm tm;
+  gmtime_r(&now, &tm);
+  int key = tm.tm_hour * 60 + tm.tm_min;
+  if (!full && key == shownMin)
+    return true;
+  shownMin = key;
+  static const char *const WD[7] = {"dom", "seg", "ter", "qua", "qui", "sex", "sáb"};
+  static const char *const MO[12] = {"jan", "fev", "mar", "abr", "mai", "jun",
+                                     "jul", "ago", "set", "out", "nov", "dez"};
+  char hm[6], day[40];
+  snprintf(hm, sizeof hm, "%02d:%02d", tm.tm_hour, tm.tm_min);
+  snprintf(day, sizeof day, "%s, %d %s - nenhum agente", WD[tm.tm_wday], tm.tm_mday,
+           MO[tm.tm_mon]);
+  int W = ui::tft().width(), dy = ui::landscape() ? 0 : 40;
+  ui::blitText(W / 2 - 80, 112 + dy, 160, 44, hm, W / 2, ui::capMid(&VT50, 136 + dy), &VT50,
+               C_TEXT, C_BG, C_BASELINE, 160);
+  ui::blitText(10, 160 + dy, W - 20, 24, day, W / 2, ui::capMid(&VT20, 172 + dy), &VT20,
+               C_MUTED, C_BG, C_BASELINE, W - 20);
+  return true;
+}
+
+void tickDeckClock() {
+  if (net::hub.state().projN == 0)
+    drawClock(false);
+}
+
 void renderDeck(int page, bool full) {
   TFT_eSPI &t = ui::tft();
   net::AppState &s = net::hub.state();
@@ -310,10 +346,12 @@ void renderDeck(int page, bool full) {
     t.fillRect(W / 2 - 26, 102 + dy, 52, 3, C_LINE); // his shadow
     ui::gtext("z", W / 2 + 40, 62 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
     ui::gtext("z", W / 2 + 52, 50 + dy, &Silk16, C_DIM, C_BG, L_BASELINE);
-    ui::gtext("Nenhum agente", W / 2, ui::capMid(&Silk16, 132 + dy), &Silk16,
-              C_NAME_IDLE, C_BG, C_BASELINE);
-    ui::gtext("abra o Claude Code", W / 2, ui::capMid(&VT25, 160 + dy), &VT25,
-              C_MUTED, C_BG, C_BASELINE);
+    if (!drawClock(true)) {
+      ui::gtext("Nenhum agente", W / 2, ui::capMid(&Silk16, 132 + dy), &Silk16,
+                C_NAME_IDLE, C_BG, C_BASELINE);
+      ui::gtext("abra o Claude Code", W / 2, ui::capMid(&VT25, 160 + dy), &VT25,
+                C_MUTED, C_BG, C_BASELINE);
+    }
     return;
   }
   TileView v[DECK_PER_PAGE];

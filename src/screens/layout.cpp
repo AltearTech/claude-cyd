@@ -5,7 +5,7 @@
 namespace screens {
 
 ui::Rect optBtns[4], termBtn, okBtn;
-ui::Rect ackBtn;
+ui::Rect ackBtn, replyBtn;
 ui::Rect setBtns[6];
 
 void computeButtons(TFT_eSPI &t) {

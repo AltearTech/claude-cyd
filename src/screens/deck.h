@@ -36,4 +36,8 @@ void paintTiles(const TileView *v, int n, String *shownSig);
 void animateTiles(const TileView *v, int n, uint32_t now); // working: Clawd hops
 int tileAt(int n, int x, int y); // the tile index under a screen point, or -1
 
+// No agent listed: the clock under the sleeping Clawd follows the minute
+// (call every pass while the page shows).
+void tickDeckClock();
+
 } // namespace screens

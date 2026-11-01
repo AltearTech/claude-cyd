@@ -9,7 +9,8 @@ namespace screens {
 
 // Question text: the largest of these that shows it whole wins.
 static const GFXfont *const Q_FONTS[] = {&VT25, &VT20, &VT18};
-static const int Q_X = 10, Q_TOP = 62; // text column; first line's capitals
+static const int Q_X = 10; // text column
+static int Q_TOP = 62;     // its first line's capitals (the reply page starts higher)
 // the text column's width and the Entendi bar's top (termBtn.y): set by
 // renderAsk() for the orientation
 static int Q_W = 300, BAR_Y = 196;
@@ -182,10 +183,15 @@ void renderAsk() {
     return;
   }
   // the request: the tool big, then what it would run in a terminal box; the
-  // answer is given in Claude
-  drawHeader("Permissão", s.project.c_str(), C_MUTED, C_AMBER);
-  ui::gtext("o Claude quer executar", Q_X, ui::capMid(&VT20, 44), &VT20, C_MUTED, C_BG,
-            L_BASELINE);
+  // answer is given in Claude. A tool running too long (askStuck) reads the same.
+  bool stuck = s.askStuck > 0;
+  char line[40];
+  if (stuck)
+    snprintf(line, sizeof line, "rodando há %u min", (unsigned)s.askStuck);
+  drawHeader(stuck ? "Travada?" : "Permissão", (stuck ? s.askProj : s.project).c_str(),
+             C_MUTED, C_AMBER);
+  ui::gtext(stuck ? line : "o Claude quer executar", Q_X, ui::capMid(&VT20, 44), &VT20,
+            C_MUTED, C_BG, L_BASELINE);
   ui::gtextClamp(s.askTool.c_str(), Q_X - 2, ui::capMid(&VT50, 72), &VT50, C_TEXT, C_BG,
                  L_BASELINE, Q_W);
   if (s.askCmd.length()) {
@@ -206,10 +212,60 @@ void renderAsk() {
     }
     Q_W = W - 2 * Q_X;
   }
-  ui::gtext("responda no Claude", Q_X, ui::capMid(&VT25, termBtn.y - 18), &VT25,
-            C_CORAL, C_BG, L_BASELINE);
+  ui::gtext(stuck ? "confira no Claude" : "responda no Claude", Q_X,
+            ui::capMid(&VT25, termBtn.y - 18), &VT25, C_CORAL, C_BG, L_BASELINE);
   termBtn.w = W - 2 * termBtn.x;
   ui::drawButton(termBtn, "Entendi", C_BG);
+}
+
+// ---- Claude's last answer, paged like a long question ----
+static uint32_t shownReply = 0;
+static int replyPage = 0, replyPages = 1;
+
+void renderReply() {
+  TFT_eSPI &t = ui::tft();
+  net::AppState &s = net::hub.state();
+  int W = t.width(), start[MAX_LINES], n;
+  Q_W = W - 2 * Q_X;
+  BAR_Y = termBtn.y;
+  Q_TOP = 44;
+  if (s.replyId != shownReply) {
+    shownReply = s.replyId;
+    replyPage = 0;
+  }
+  t.fillScreen(C_BG);
+  drawHeader("Resposta", s.replyProj.c_str());
+  const GFXfont *f = pickFont(s.replyTxt.c_str(), BAR_Y - 6, start, &n);
+  int fit = linesIn(f, BAR_Y - 6);
+  replyPages = 1;
+  if (n > fit) {
+    fit--; // the last row says how to page
+    replyPages = (n + fit - 1) / fit;
+  }
+  if (replyPage >= replyPages)
+    replyPage = 0;
+  int from = replyPage * fit;
+  drawLines(s.replyTxt, start, n, from, min(n, from + fit), f, false);
+  if (replyPages > 1) {
+    char hint[40];
+    snprintf(hint, sizeof hint, "(%d/%d) toque para %s", replyPage + 1, replyPages,
+             replyPage + 1 < replyPages ? "seguir" : "voltar");
+    ui::gtext(hint, W - Q_X, Q_TOP + capOf(f) + fit * f->yAdvance, f, C_MUTED, C_BG,
+              R_BASELINE);
+  }
+  Q_TOP = 62;
+  termBtn.w = W - 2 * termBtn.x;
+  ui::drawButton(termBtn, "Voltar", C_BG);
+}
+
+bool replyTap(int x, int y) {
+  if (ui::inRect(termBtn, x, y))
+    return false;
+  if (replyPages > 1 && y < BAR_Y) {
+    replyPage = (replyPage + 1) % replyPages;
+    renderReply();
+  }
+  return true;
 }
 
 bool askPageTap(int x, int y) {

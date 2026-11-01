@@ -53,6 +53,9 @@ HANDSHAKE_S = 6       # stream links: wait this long for the device's info
                       # reply (covers a boot if opening the port reset it)
 USAGE_ASK_S = 180     # plan limits (/usage) asked of Claude Code this often
 USAGE_SEND_S = 60     # ... and re-sent this often (a rebooted device catches up)
+STUCK_S = 600         # a tool still running this long gets a notice on the device
+CLOCK_S = 600         # the PC's time goes to the device this often (and on connect)
+WATCH_S = 20          # the watch thread's tick (stuck tools, the clock)
 REMOTE_PORT = 8790    # remote boards dial in here (127.0.0.1, behind the tunnel)
 REMOTE_PATH = "/device"
 REMOTE_AUTH_S = 5     # a board dialing in must send its token this fast
@@ -64,7 +67,8 @@ FW_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "buddy_firmwar
 # POST path -> envelope kind, key and its values (rot: 1 deitada, 0 em pé,
 # 3 / 2 the same upside down -- the TFT rotation)
 BOARD_SETTINGS = {"/orient": ("orient", "rot", (0, 1, 2, 3)),
-                  "/battery": ("batt", "batt", (0, 1, 2))}  # 2: + the charger on IO35
+                  "/battery": ("batt", "batt", (0, 1, 2, 3))}
+# batt 2: + the charger on IO35; 3: the cell read on IO35, the charger on IO22
 ORIENTATIONS = {"deitada": 1, "em-pe": 0, "deitada-invertida": 3, "em-pe-invertida": 2}
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
@@ -99,6 +103,62 @@ def subs_body(pj, view, now):
         else:
             tiles.pop()
     return body
+
+
+def clock_body(now=None):
+    """The "clock" envelope's body: Unix time and the PC's UTC offset (s), so
+    the device's resting screen shows the PC's local time."""
+    now = time.time() if now is None else now
+    return {"t": int(now), "z": int(time.localtime(now).tm_gmtoff)}
+
+
+def stuck_runs(pj, now, told, after=STUCK_S):
+    """Tool calls still running past `after` s in the hook's subagents data
+    (POST /subs) -> "ask" bodies for the device's notice, each once: `told`
+    keeps the (project, tool, start) already sent and is trimmed to what's
+    still running. A session's own call counts only while the session works
+    (an interrupted turn never settles its last call)."""
+    live = set()
+    out = []
+    for proj, e in (pj or {}).items():
+        for t in (e or {}).get("t") or []:
+            if not (isinstance(t, list) and len(t) >= 9) or (t[0] == "m" and not t[4]):
+                continue
+            for r in t[8] if isinstance(t[8], list) else []:
+                if not (isinstance(r, list) and len(r) >= 4 and r[2] == 0
+                        and isinstance(r[3], (int, float))):
+                    continue
+                key = (proj, r[0], r[3])
+                live.add(key)
+                if now - r[3] >= after and key not in told:
+                    told.add(key)
+                    out.append({"tool": r[0], "c": r[1], "p": proj,
+                                "m": int((now - r[3]) // 60), "ts": int(now * 1000)})
+    told &= live
+    return out
+
+
+def watch_loop(link, tick=WATCH_S):
+    """Bridge thread: the PC's clock every CLOCK_S, and a notice for each tool
+    call that has run past STUCK_S, while a device is attached."""
+    told, clocked = set(), -1e9
+    while not link.quit:
+        envs = []
+        if link.connected and link.loop:
+            if time.monotonic() - clocked >= CLOCK_S:
+                envs.append(make_envelope("clock", link.token, clock_body()))
+            with link.subs_lock:
+                pj, tok = dict(link.subs), link.subs_tok or link.token
+            envs += [make_envelope("ask", tok, b) for b in stuck_runs(pj, time.time(), told)]
+        for env in envs:
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    link.worker.send_ask(env), link.loop).result(timeout=4)
+                if b'"k":"clock"' in env:
+                    clocked = time.monotonic()
+            except Exception:
+                pass
+        time.sleep(tick)
 
 
 def make_envelope(kind, token, body):
@@ -310,6 +370,7 @@ class Link:
         # CYD just powered on shows the projects at once, not at the next hook
         self.last_event = None
         self.last_usage = None
+        self.last_reply = None  # Claude's last answer (POST /reply), same idea
         # the subagents screens: every project's tiles (the hook's POST /subs),
         # the one the device has open ("" = none: it asks with a "view"
         # message) and what was last sent for it
@@ -1031,7 +1092,8 @@ class Worker:
             with link.subs_lock:  # a board that's just linked asks again if it shows one
                 link.view, link.subs_sig = "", None
             try:
-                for env in (link.last_event, link.last_usage):  # catch it up
+                await self._send(t, make_envelope("clock", link.token, clock_body()))
+                for env in (link.last_event, link.last_usage, link.last_reply):  # catch it up
                     if env is not None:
                         await self._send(t, env)
                 if t.name == "Remoto":  # nobody pushes it from a LAN: offer it once
@@ -1115,6 +1177,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.link.subs, self.link.subs_tok = pj, tok
             self.link.push_subs()
             self._send(200, {"ok": True})
+        elif self.path == "/reply":
+            # Claude's last answer, to read on the device's your-turn screen
+            env = make_envelope("reply", tok, body)
+            self.link.last_reply = env
+            if self.link.connected and self._deliver(env):
+                self._send(200, {"ok": True})
+            else:
+                self._send(202, {"ok": True})  # kept: it goes on the next connect
         elif self.path == "/ask":
             # a permission prompt / question shown as a notice on the device
             # (answered in Claude); a newer one simply replaces it
@@ -1412,6 +1482,7 @@ def main(argv=None):
         threading.Thread(target=lambda: asyncio.run(worker.run()),
                          daemon=True).start()
         threading.Thread(target=usage_loop, args=(link,), daemon=True).start()
+        threading.Thread(target=watch_loop, args=(link,), daemon=True).start()
 
     # Exit when Claude has gone quiet (device-absent costs ~zero while events
     # still flow -- the worker sits dormant, radio silent), or on POST /quit.

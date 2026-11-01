@@ -101,6 +101,8 @@ static bool usageOpen = false;     // plan usage gauges ("Métricas" on the deck
 static bool usageShown = false;    // false: it repaints in full on its next pass
 static bool usageFromDeck = false; // back goes to the deck (else a project's home)
 static bool usageTrends = false;   // showing Tendências, the page before the gauges
+static bool usageMap = false;      // showing Atividade, between Tendências and the gauges
+static bool replyOpen = false;     // Claude's last answer, from the your-turn screen
 static bool askOpen = false;       // notice: a permission prompt / question in Claude
 static uint32_t askShownAt = 0;    // for the auto-dismiss timeout
 static bool connOpen = false;      // connection setup: WiFi on the CYD
@@ -390,10 +392,18 @@ static void handleSettingsTap(int x, int y) {
 #define LDR_DARK 3000 // EMA above this = the room went dark
 #define LDR_LIT 2200  // must fall back below this to count as lit again
 #define NIGHT_PCT 25  // backlight cap while dark
+// low battery (on the cell, no charger): the backlight -- the biggest draw --
+// is capped, and the screen goes dark after LOW_SCREEN_MS without a touch
+#define LOW_BATT_PCT 20
+#define LOW_BRIGHT_PCT 40
+#define LOW_SCREEN_MS 120000UL
+static bool lowBattery() {
+  return !battery::onCable() && !battery::charging() && battery::percent() <= LOW_BATT_PCT;
+}
 static bool roomDark = false;
 static int effectiveBright() {
-  return (ctx.autoDim && roomDark && ctx.brightPct > NIGHT_PCT) ? NIGHT_PCT
-                                                                : ctx.brightPct;
+  int b = (ctx.autoDim && roomDark && ctx.brightPct > NIGHT_PCT) ? NIGHT_PCT : ctx.brightPct;
+  return lowBattery() && b > LOW_BRIGHT_PCT ? LOW_BRIGHT_PCT : b;
 }
 static void pollAmbient(uint32_t now) {
   static uint32_t lastSample = 0;
@@ -495,6 +505,17 @@ static void pollBattery(uint32_t now) {
   battery::tick(now, screenOn, effectiveBright());
   if (screenOn && !settingsOpen && !statsOpen && !askOpen && !usageOpen && !connOpen)
     renderBatteryIfChanged(); // home, Agentes, Subagentes, Execuções: same top-bar cell
+  static bool wasLow = false;
+  if (lowBattery() != wasLow) { // into / out of the economy: the backlight follows
+    wasLow = !wasLow;
+    display.setBrightness(effectiveBright());
+    if (screenOn && !dimmed)
+      display.glideTo(effectiveBright());
+  }
+  // a measured cell this low: shut down cleanly instead of browning out
+  if (battery::measured() && !battery::onCable() && !battery::charging() &&
+      battery::percent() <= 2)
+    powerOff(display, touch, led, storage, "Bateria fraca"); // does not return
   static uint32_t lastLowSave = 0;
   if (!battery::onCable() && battery::percent() <= 3 &&
       now - lastLowSave > 60000) {
@@ -651,6 +672,7 @@ void loop() {
   if (s.askId != lastAskId) {
     lastAskId = s.askId;
     askOpen = true;
+    replyOpen = false;
     askShownAt = now;
     // the deck / usage page come back after it
     settingsOpen = statsOpen = deckShown = usageShown = connShown = false;
@@ -662,6 +684,13 @@ void loop() {
     pressStart = now;
     longFired = true;
     renderAsk();
+  }
+
+  // ---- Claude's answer came: the your-turn screen gets its "Resposta" button
+  static uint32_t lastReplyId = 0;
+  if (s.replyId != lastReplyId) {
+    lastReplyId = s.replyId;
+    forceRedraw = true;
   }
 
   // ---- "your turn" waiting nudge: stamp when a fresh wait began (waitId edge),
@@ -702,6 +731,13 @@ void loop() {
   prevTotal = s.total;
 
   pollBootButton(now); // physical key: works with the screen on or off
+
+  // low battery: the screen goes dark sooner (a touch or Claude wakes it)
+  if (screenOn && lowBattery() && !askOpen && now - lastInteraction > LOW_SCREEN_MS) {
+    screenOn = false;
+    display.backlight(false);
+    setCpuFrequencyMhz(80); // WiFi's floor; wakeScreen() restores 240
+  }
 
   // While asleep, skip the full (filtered) touch read -- the wake check below
   // uses the lighter rawPressed(), so this drops a second SPI touch transaction
@@ -769,7 +805,7 @@ void loop() {
     longFired = false;
     pressX = tx; // remember where the contact began, for swipe/pet detection
     pressY = ty;
-    pressOnHome = !(settingsOpen || statsOpen || askOpen);
+    pressOnHome = !(settingsOpen || statsOpen || askOpen || replyOpen);
   }
 
   // ---- a full-screen mode left idle past the timeout closes back to home,
@@ -782,7 +818,7 @@ void loop() {
   //      alone drifts back, a picked project's home stays until its sessions
   //      leave the list ----
   if (!deckOpen && !usageOpen && !connOpen && !settingsOpen && !statsOpen &&
-      !askOpen && !subsOpen && !runsOpen && !t &&
+      !askOpen && !replyOpen && !subsOpen && !runsOpen && !t &&
       (s.focus.length() ? !net::focusProject()
                         : now - lastInteraction > SCREEN_OFF_MS)) {
     setFocus("");
@@ -799,6 +835,24 @@ void loop() {
       askOpen = false;
       forceRedraw = true;
       lastInteraction = now;
+    }
+    wasTouched = t;
+    delay(5);
+    return;
+  }
+
+  // ---- Claude's last answer: a tap on the text pages it, Voltar (or a long
+  //      stretch untouched) goes back to the your-turn screen ----
+  if (replyOpen) {
+    if (tap) {
+      lastInteraction = now;
+      if (!replyTap(tx, ty)) {
+        replyOpen = false;
+        forceRedraw = true;
+      }
+    } else if (now - lastInteraction > 4 * SCREEN_OFF_MS) {
+      replyOpen = false;
+      forceRedraw = true;
     }
     wasTouched = t;
     delay(5);
@@ -922,7 +976,7 @@ void loop() {
       deckOpen = deckShown = false;
       subsOpen = true; // painted in full on the next pass
     } else if (closeDeck) {
-      deckOpen = deckShown = usageShown = usageTrends = false;
+      deckOpen = deckShown = usageShown = usageTrends = usageMap = false;
       usageOpen = usageFromDeck = true; // painted in full on the next pass
     } else if (turn) {
       deckPage = (deckPage + 1) % pages;
@@ -933,8 +987,10 @@ void loop() {
       shownLink = s.linkUp; // the header's "sem PC" comes and goes
       renderDeck(deckPage, false);
     }
-    if (deckOpen)
+    if (deckOpen) {
       animateDeck(deckPage, now); // working tiles: Clawd hops, the bar sweeps
+      tickDeckClock();            // no agents: the clock follows the minute
+    }
     wasTouched = t;
     delay(5);
     return;
@@ -1027,7 +1083,7 @@ void loop() {
       bool swipe = abs(dx) >= SWIPE_MIN_DX && abs(dy) <= SWIPE_MAX_DY &&
                    now - pressStart < SWIPE_MAX_MS;
       back |= swipe && dx > 0;
-      next = swipe && dx < 0 && usageTrends; // Tendências -> the gauges
+      next = swipe && dx < 0 && (usageTrends || usageMap); // -> Atividade -> the gauges
     }
     if (tap)
       lastInteraction = now;
@@ -1038,10 +1094,11 @@ void loop() {
       else
         forceRedraw = true;
     } else if (next) {
-      usageTrends = usageShown = false; // the gauges, in full on the next pass
-    } else if (usageTrends) {
+      usageMap = usageTrends; // Tendências -> Atividade -> the gauges
+      usageTrends = usageShown = false;
+    } else if (usageTrends || usageMap) {
       if (!usageShown)
-        renderTrends();
+        usageTrends ? renderTrends() : renderMap();
       usageShown = true;
     } else if (!usageShown || s.usageSeq != shownSeq || now - painted > 30000) {
       renderUsage(!usageShown);
@@ -1067,6 +1124,7 @@ void loop() {
         deckPage = 0;
       } else { // Tendências first, then (another left swipe) the gauges
         usageOpen = usageTrends = true;
+        usageMap = false;
         usageShown = usageFromDeck = false;
       }
       tapCount = 0; // the swipe's touch-down shouldn't count toward dizzy
@@ -1078,6 +1136,7 @@ void loop() {
       // petting Clawd: a clean tap on the character answers with a brief heart
       // (a triple-tap's dizzy outranks it; skipped while dizzy is playing)
       fxState = "heart";
+      s.fxLbl = ""; // a pet's heart says OLÁ, not a commit's word
       fxUntil = now + 1800;
     }
   }
@@ -1092,6 +1151,19 @@ void loop() {
     wasTouched = t;
     delay(5);
     return;
+  }
+
+  // ---- "Resposta" on the your-turn screen: Claude's last answer, to read
+  if (tap && inRect(replyBtn, tx, ty)) {
+    const char *tst = stateName(now);
+    if (!strcmp(tst, "attention") || !strcmp(tst, "notification")) {
+      replyOpen = true;
+      lastInteraction = now;
+      renderReply();
+      wasTouched = t;
+      delay(5);
+      return;
+    }
   }
 
   // ---- "Got it": tap the pill on the needs-you screen to acknowledge this

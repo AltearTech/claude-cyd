@@ -217,4 +217,96 @@ void renderTrends() {
   }
 }
 
+// ---- Atividade: a GitHub-style grid of the days in the history ring ----
+// "YYYY-MM-DD" -> days since 1970-01-01 (Hinnant's days_from_civil); -1 bad
+static long dayNum(const char *d) {
+  if (strlen(d) < 10 || d[4] != '-' || d[7] != '-')
+    return -1;
+  int y = atoi(d), m = atoi(d + 5), day = atoi(d + 8);
+  if (m < 1 || m > 12 || day < 1 || day > 31)
+    return -1;
+  y -= m <= 2;
+  long era = y / 400, yoe = y - era * 400;
+  long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+  return era * 146097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719468;
+}
+
+// a in RGB565 moved k/256 of the way to b
+static uint16_t mix565(uint16_t a, uint16_t b, int k) {
+  int r = (a >> 11) + (((b >> 11) - (a >> 11)) * k >> 8);
+  int g = (a >> 5 & 63) + (((b >> 5 & 63) - (a >> 5 & 63)) * k >> 8);
+  int bl = (a & 31) + (((b & 31) - (a & 31)) * k >> 8);
+  return r << 11 | g << 5 | bl;
+}
+
+void renderMap() {
+  TFT_eSPI &t = ui::tft();
+  int W = t.width(), H = t.height();
+  bool land = ui::landscape();
+  usageBackBtn = {0, 0, W, HEAD_H}; // the header goes back, as on Tendências
+  t.fillScreen(C_BG);
+  renderTopBar();
+  int cx = 4, cy = 34, cw = W - 8, ch = H - cy - 4;
+  ui::drawPanel(t, cx, cy, cw, ch, 8, C_CARD, C_EDGE);
+  ui::gtext("Atividade", cx + 10, ui::capMid(&Silk16, cy + 13), &Silk16, C_MUTED, C_CARD,
+            L_BASELINE);
+  ui::gtext("5 semanas", cx + cw - 10, ui::capMid(&VT18, cy + 13), &VT18, C_MUTED, C_CARD,
+            R_BASELINE);
+  int n;
+  const app::DayStat *days = app::historyDays(n);
+  long today = n ? dayNum(days[n - 1].date) : -1;
+  long mx = 1, total = 0, best = 0;
+  int active = 0;
+  for (int i = 0; i < n; i++) {
+    mx = max(mx, days[i].tokens);
+    if (dayNum(days[i].date) > today - 35) {
+      total += days[i].tokens;
+      active += days[i].tokens > 0;
+      best = max(best, days[i].tokens);
+    }
+  }
+  // weeks are columns (this week on the right), weekdays rows, Sunday on top
+  const int WEEKS = 5, cell = land ? 20 : 24, step = cell + 3;
+  int gx = cx + 30, gy = cy + 28;
+  static const char *const L[7] = {"D", "S", "T", "Q", "Q", "S", "S"};
+  for (int r = 0; r < 7; r++)
+    ui::gtext(L[r], cx + 12, ui::capMid(&VT18, gy + r * step + cell / 2), &VT18, C_MUTED,
+              C_CARD, L_BASELINE);
+  long sunday = today < 0 ? 0 : today - (today + 4) % 7; // 1970-01-01 was a Thursday
+  for (int c = 0; c < WEEKS; c++)
+    for (int r = 0; r < 7; r++) {
+      long dn = sunday - (WEEKS - 1 - c) * 7 + r;
+      if (today >= 0 && dn > today)
+        continue; // the rest of this week
+      long v = 0;
+      for (int i = 0; i < n; i++)
+        if (dayNum(days[i].date) == dn)
+          v = days[i].tokens;
+      // four shades over the busiest day; none = the track colour
+      int lvl = v <= 0 ? 0 : (int)min(4LL, 1 + (long long)v * 4 / (mx + 1));
+      static const int K[5] = {0, 90, 150, 205, 256};
+      uint16_t col = mix565(C_TRACK, C_CORAL, K[lvl]);
+      t.fillRoundRect(gx + c * step, gy + r * step, cell, cell, 3, col);
+      if (dn == today)
+        t.drawRoundRect(gx + c * step - 1, gy + r * step - 1, cell + 2, cell + 2, 4, C_TEXT);
+    }
+  char v[3][12];
+  ui::fmtTok(total, v[0], sizeof(v[0]));
+  snprintf(v[1], sizeof(v[1]), "%d", active);
+  ui::fmtTok(best, v[2], sizeof(v[2]));
+  static const char *const K[3] = {"tokens", "dias ativos", "maior dia"};
+  for (int k = 0; k < 3; k++) {
+    uint16_t col = k == 0 ? C_CORAL : C_TEXT;
+    if (land) { // a column to the right of the grid: label over value
+      int x = gx + WEEKS * step + 14, y = gy + 8 + k * 56;
+      ui::gtext(K[k], x, ui::capMid(&Silk16, y), &Silk16, C_MUTED, C_CARD, L_BASELINE);
+      ui::gtext(v[k], x, ui::capMid(&VT25, y + 22), &VT25, col, C_CARD, L_BASELINE);
+    } else { // three columns under it
+      int x = cx + 10 + k * (cw - 20) / 3, y = gy + 7 * step + 12;
+      ui::gtext(K[k], x, ui::capMid(&VT18, y), &VT18, C_MUTED, C_CARD, L_BASELINE);
+      ui::gtext(v[k], x, ui::capMid(&VT25, y + 22), &VT25, col, C_CARD, L_BASELINE);
+    }
+  }
+}
+
 } // namespace screens

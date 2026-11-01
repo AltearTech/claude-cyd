@@ -17,6 +17,7 @@ Fail-open: any bridge/device error is swallowed (never blocks the session).
 import hashlib
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -441,6 +442,83 @@ def _projects(recent, agents, per, now):
             for name, p in order[:12]]
 
 
+# Bash commands Clawd reacts to on their own (the chip says which), else a
+# failed tool's generic wince
+_TEST_CMD = re.compile(r"\b(pytest|unittest|(npm|pnpm|yarn|bun)( run)? test|jest|vitest|"
+                       r"(cargo|go|dotnet|mvn|gradle|deno|pio|mix) test|ctest|phpunit|rspec)\b")
+_TEST_FAIL = re.compile(r"\b\d+ (failed|failing|errors?)\b|\bFAILED\b|\bFAIL\b|"
+                        r"npm ERR!|test result: FAILED|AssertionError|Traceback \(most recent")
+_PUSH_CMD = re.compile(r"\bgit\s+push\b")
+_COMMIT_CMD = re.compile(r"\bgit\s+commit\b")
+
+
+def _reaction(data, evt):
+    """A finished Bash call worth its own reaction -> (fx, chip word), else
+    None: tests passing or failing, a push, a commit. Output is checked too:
+    `pytest | tail` exits 0 even when tests fail."""
+    if data.get("tool_name") != "Bash" or evt not in ("PostToolUse", "PostToolUseFailure"):
+        return None
+    cmd = str((data.get("tool_input") or {}).get("command") or "")
+    tr = data.get("tool_response")
+    out = ""
+    if isinstance(tr, dict):
+        out = "%s\n%s" % (tr.get("stdout") or "", tr.get("stderr") or "")
+        bad = bool(tr.get("is_error") or tr.get("error") or tr.get("interrupted"))
+    else:
+        out, bad = str(tr or ""), False
+    bad = bad or evt == "PostToolUseFailure"
+    if _TEST_CMD.search(cmd):
+        bad = bad or bool(_TEST_FAIL.search(out[-4000:]))
+        return ("error", "TESTE FALHOU") if bad else ("celebrate", "TESTES OK")
+    if _PUSH_CMD.search(cmd):
+        return ("error", "PUSH FALHOU") if bad else ("celebrate", "PUSH FEITO")
+    if _COMMIT_CMD.search(cmd) and not bad:
+        return ("heart", "COMMIT")
+    return None
+
+
+REPLY_TAIL = 262144  # bytes of the transcript read back for Claude's last answer
+
+
+def _last_reply(data):
+    """Claude's final answer of the turn: the Stop input's own copy (newer
+    Claude Code), else the last assistant text in the transcript's tail."""
+    txt = data.get("last_assistant_message")
+    if isinstance(txt, str) and txt.strip():
+        return txt
+    tp = data.get("transcript_path")
+    try:
+        with open(tp, "rb") as f:
+            f.seek(max(0, os.path.getsize(tp) - REPLY_TAIL))
+            lines = f.read().split(b"\n")
+    except (OSError, TypeError):
+        return ""
+    for raw in reversed(lines):
+        try:
+            o = json.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(o, dict) or o.get("type") != "assistant":
+            continue
+        content = (o.get("message") or {}).get("content")
+        if isinstance(content, list):
+            parts = [b.get("text", "") for b in content
+                     if isinstance(b, dict) and b.get("type") == "text"]
+            if any(p.strip() for p in parts):
+                return "\n".join(parts)
+    return ""
+
+
+def _reply_body(project, txt):
+    """The "reply" envelope's body: the answer without Markdown marks, cut to
+    the device's line (accents travel as 6-byte escapes)."""
+    t = re.sub(r"```\w*|\*\*|__|`|^\s*#+\s*|^\s*[-*]\s+", "", str(txt or ""), flags=re.M)
+    body = {"p": project, "t": _screen_text(t, 1200)}
+    while len(json.dumps(body)) > PAYLOAD_MAX and len(body["t"]) > 40:
+        body["t"] = body["t"][:-40].rstrip() + "..."
+    return body
+
+
 def _post_event(host, tok, payload, spawn):
     try:
         _http("POST", host, "/event", tok, json.dumps(payload).encode("utf-8"))
@@ -836,7 +914,7 @@ def main():
         "WebSearch": "searching", "TodoWrite": "planning",
         "ExitPlanMode": "planning", "Task": "juggling", "Agent": "juggling",
     }
-    act = fx = ""
+    act = fx = fxl = ""
     if evt in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
         running, total = 1, 1
         tool = str(data.get("tool_name", ""))
@@ -850,6 +928,9 @@ def main():
             tr = data.get("tool_response")
             if isinstance(tr, dict) and (tr.get("is_error") or tr.get("error")):
                 fx = "error"
+        react = _reaction(data, evt)
+        if react:
+            fx, fxl = react
     elif evt == "UserPromptSubmit":
         running, total, act, msg = 1, 1, "thinking", "thinking"
     elif evt == "SessionStart":
@@ -898,6 +979,8 @@ def main():
             payload["act"] = act
         if fx:
             payload["fx"] = fx
+        if fxl:
+            payload["fxl"] = fxl
         # keep the envelope inside the device's 1536 B (USB/WiFi lines): shed the
         # queue's extra lines first, then the last projects, then the rest.
         while len(json.dumps(payload)) > PAYLOAD_MAX:
@@ -911,6 +994,11 @@ def main():
         _post_event(host, tok, payload, spawn)
         if subs is not None:  # the subagents screens' data, kept by the bridge
             _http("POST", host, "/subs", tok, json.dumps(subs).encode("utf-8"))
+        if evt == "Stop" and not data.get("agent_id"):  # to read on the your-turn screen
+            reply = _last_reply(data)
+            if reply.strip():
+                _http("POST", host, "/reply", tok,
+                      json.dumps(_reply_body(extra["project"], reply)).encode("utf-8"))
     except Exception:
         pass
     return 0

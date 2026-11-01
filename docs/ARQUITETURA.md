@@ -97,7 +97,7 @@ a NVS, que não mudou de lugar. Daí em diante dá para atualizar pelo WiFi. O f
 | `touchcal` | blob | calibração do toque (marcada por orientação: `CYD1` em pé, `CYD2` deitada) |
 | `stats`, `hist` | blob | último retrato dos números e histórico de 30 dias |
 | `dnd`, `bright`, `adim` | int | silêncio, brilho, brilho automático |
-| `batt` | int | 2 bateria e fio do carregador no IO35, 1 tem bateria, 0 só no cabo (padrão) |
+| `batt` | int | 3 bateria medida no IO35 e carregador no IO22, 2 bateria e fio do carregador no IO35, 1 tem bateria, 0 só no cabo (padrão) |
 | `bcap`, `bused`, `bdied` | int | medidor de bateria por software |
 
 A CYD não tem como ler a tensão da bateria: a carga do topo é uma **estimativa** (consumo
@@ -105,7 +105,10 @@ contado no tempo, calibrado quando a bateria acaba de verdade). Com o cabo USB l
 PC (link `USB` ativo), ou numa placa sem bateria, o topo mostra uma pilha com `USB` e a
 estimativa sobe como se carregasse. Um carregador de tomada (sem dados) só é detectado com
 um fio do 5 V do carregador ao IO35 (divisor 100k/100k, `batt` 2, ver INSTALACAO.md): aí a
-pilha fica verde e enche em animação, e a estimativa sobe do mesmo jeito.
+pilha fica verde e enche em animação, e a estimativa sobe do mesmo jeito. Com `batt` 3 o
+B+ da bateria vai ao IO35 por um divisor e a carga passa a ser **lida** da tensão (o
+carregador vai para o IO22). Na bateria, sem carregador e com 20% ou menos, o brilho fica
+em até 40% e a tela apaga depois de 2 min sem toque; medida, ela desliga sozinha em 2%.
 
 O assistente grava uma NVS nova só com `token` e `rot`; a atualização não toca na NVS.
 

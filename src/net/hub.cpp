@@ -7,6 +7,7 @@
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <sys/time.h>
 
 namespace net {
 
@@ -71,9 +72,15 @@ static void applyEvent(JsonVariant d) {
   // finishing alongside it (parallel calls).
   const char *ev = d["ev"] | "";
   bool same = s.askTool == (const char *)(d["tl"] | "");
-  if (ts > s.askTs && strcmp(ev, "Notification") &&
-      !(same && !strcmp(ev, "PreToolUse")) && !(!same && !strcmp(ev, "PostToolUse")))
+  if (s.askStuck) { // a long-running tool: its project's next result or turn end
+    if (ts > s.askTs && s.askProj == (const char *)(d["project"] | "") &&
+        (!strcmp(ev, "PostToolUse") || !strcmp(ev, "PostToolUseFailure") ||
+         !strcmp(ev, "Stop") || !strcmp(ev, "SessionEnd")))
+      s.askDone = s.askId;
+  } else if (ts > s.askTs && strcmp(ev, "Notification") &&
+             !(same && !strcmp(ev, "PreToolUse")) && !(!same && !strcmp(ev, "PostToolUse"))) {
     s.askDone = s.askId;
+  }
   s.total = d["total"] | s.total;
   s.running = d["running"] | 0;
   if (d["msg"].is<const char *>())
@@ -94,6 +101,7 @@ static void applyEvent(JsonVariant d) {
   // renderer fires it exactly once.
   if (d["fx"].is<const char *>()) {
     s.fx = (const char *)d["fx"];
+    s.fxLbl = (const char *)(d["fxl"] | "");
     if (s.fx.length())
       s.fxId++;
   }
@@ -213,12 +221,31 @@ static void applyAsk(JsonVariant d) {
   g_state.askQ = (const char *)(d["q"] | "");
   g_state.askHead = (const char *)(d["h"] | "");
   g_state.askProj = (const char *)(d["p"] | "");
+  g_state.askStuck = d["m"] | 0;
   g_state.askOptN = 0;
   for (JsonVariant o : d["o"].as<JsonArray>())
     if (g_state.askOptN < 4)
       g_state.askOpt[g_state.askOptN++] = (const char *)(o | "");
   g_state.askId++;
   g_state.dirty = true;
+}
+
+// "reply" envelope: {"p": project, "t": Claude's last answer, screen-safe}
+static void applyReply(JsonVariant d) {
+  g_state.replyProj = (const char *)(d["p"] | "");
+  g_state.replyTxt = (const char *)(d["t"] | "");
+  g_state.replyId++;
+}
+
+// "clock" envelope: {"t": the PC's Unix time (s), "z": its UTC offset (s)}
+static void applyClock(JsonVariant d) {
+  long long t = d["t"] | (long long)0;
+  if (t < 1700000000LL)
+    return; // no (or a nonsense) time
+  struct timeval tv = {(time_t)t, 0};
+  settimeofday(&tv, nullptr);
+  g_state.tzOff = d["z"] | 0L;
+  g_state.clockOk = true;
 }
 
 // "usage" envelope (the bridge polls the plan limits): {"s": [pct, seconds to
@@ -361,6 +388,10 @@ void Hub::loop() {
       applyEvent(env["d"]);
     } else if (!strcmp(kind, "ask")) {
       applyAsk(env["d"]);
+    } else if (!strcmp(kind, "reply")) {
+      applyReply(env["d"]);
+    } else if (!strcmp(kind, "clock")) {
+      applyClock(env["d"]);
     } else if (!strcmp(kind, "usage")) {
       applyUsage(env["d"]);
     } else if (!strcmp(kind, "subs")) {
@@ -394,10 +425,10 @@ void Hub::loop() {
       if (r >= 0 && r <= 3)
         g_state.rotReq = r;
     } else if (!strcmp(kind, "batt")) {
-      // {"batt": 0 | 1 | 2}: no cell, a cell, a cell + the charger wire on
-      // IO35; main.cpp saves it and answers
+      // {"batt": 0 | 1 | 2 | 3}: no cell, a cell, a cell + the charger wire on
+      // IO35, a cell read on IO35 + the charger on IO22; main.cpp saves it
       int b = env["d"]["batt"] | -1;
-      if (b >= 0 && b <= 2)
+      if (b >= 0 && b <= 3)
         g_state.battReq = b;
     } else if (!strcmp(kind, "ping")) {
       if (from) // liveness (seen() above); the reply keeps heap / lmax fresh

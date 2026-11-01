@@ -64,7 +64,8 @@ struct AppState {
   uint8_t rot = 1;         // screen orientation in use: 1 lying down, 0 standing,
                            // 3 / 2 the same upside down (TFT rotation)
   int8_t rotReq = -1;      // an "orient" envelope's pick, for main.cpp to apply
-  uint8_t batt = 0;        // NVS "batt": 0 cable only, 1 a cell, 2 a cell + IO35 charger wire
+  uint8_t batt = 0;        // NVS "batt": 0 cable only, 1 a cell, 2 a cell + IO35 charger
+                           // wire, 3 a cell measured on IO35 + the charger on IO22
   int8_t battReq = -1;     // a "batt" envelope's pick, for main.cpp to apply
   bool restartReq = false; // a WiFi update was written: main.cpp restarts into it
   String token; // shared secret; envelopes must carry it as "tok"
@@ -88,6 +89,7 @@ struct AppState {
   // transient hook-driven effect (attention/celebrate/heart/error/notification);
   // fxId bumps once per effect event so the renderer edge-triggers a short anim.
   String fx;
+  String fxLbl;            // its own chip word ("PUSH FEITO", "TESTES OK"); "" = the state's
   uint32_t fxId = 0;
   // Claude is waiting on the user (turn done / a notification with no follow-up).
   // Sticky until Claude resumes; the renderer escalates a nudge the longer it's
@@ -138,6 +140,17 @@ struct AppState {
   String askProj;          // project asking (its folder name)
   String askOpt[4];        // option labels, to read
   uint8_t askOptN = 0;
+  uint16_t askStuck = 0;   // > 0: not an ask -- askTool has run this many minutes
+                           // (the bridge's watch); it closes on that project's next
+                           // tool result
+  // Claude's last answer (the hook's Stop, "reply" envelope), to read on the
+  // your-turn screen; replyId bumps on each
+  String replyProj, replyTxt;
+  uint32_t replyId = 0;
+  // the PC's clock ("clock" envelope): the board's time is set from it;
+  // tzOff = the PC's offset from UTC (s); clockOk once one arrived
+  long tzOff = 0;
+  bool clockOk = false;
   // host timestamp (ms) of the last APPLIED event. Async hooks can deliver out
   // of order, so we drop any event older than this -> a late PostToolUse can't
   // re-assert "running" after the Stop that already ended the turn.

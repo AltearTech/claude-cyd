@@ -17,6 +17,7 @@ constexpr int HEAD_H = 30, CONTENT_Y = 36;
 // question's own page splits it with Opções, okBtn)
 extern ui::Rect optBtns[4], termBtn, okBtn;
 extern ui::Rect ackBtn; // "Entendi" on the your-turn screen (dismisses -> idle)
+extern ui::Rect replyBtn; // "Resposta" beside it when Claude's answer came (w 0: none)
 // Settings, by action: Power off / Stats / Quiet / Brightness / Recalibrate /
 // Close (lying down, 2 x 3: Quiet | Brightness, Stats | Recalibrate,
 // Power off | Close; standing, one column: Quiet, Brightness, Stats,

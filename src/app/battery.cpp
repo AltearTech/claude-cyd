@@ -22,6 +22,10 @@ static const float MA_CHARGE = 500.0f;      // a cell charging from the cable (g
 static const float USABLE_MAH = CAPACITY_MAH * USABLE_FRACTION;
 static const int CHG_PIN = 35;     // P3; a 100k/100k divider gives ~2.5 V on a charger
 static const int CHG_ADC_ON = 1500; // of 4095 (~1.2 V): well clear of 0 and 2.5 V
+// mode 3: the cell's B+ on IO35 through two equal resistors (>= 10k: they
+// drain the cell all the time), the charger's 5 V divider moved to IO22
+static const int CHG3_PIN = 22;
+static int g_mv = 0; // mode 3: the cell's voltage (mV), smoothed; 0 = no reading yet
 static int g_mode = 0;         // NVS "batt": 0 none, 1 a cell, 2 a cell + the IO35 wire
 static bool g_hasBatt = false; // a cell is fitted (the PC says so)
 static bool g_onUsb = false;   // the USB data link is up
@@ -50,6 +54,26 @@ static uint32_t nowSec() {
 
 static bool g_wifi = false; // the WiFi radio is on (joining or joined)
 
+static int readMv() { return (int)analogReadMilliVolts(CHG_PIN) * 2; } // the divider halves it
+static void startMode() {
+  if (g_mode == 3) {
+    pinMode(CHG3_PIN, INPUT_PULLDOWN); // no charger wired = LOW, not floating
+    g_mv = readMv();
+  }
+}
+
+// a resting Li-ion cell's voltage -> charge (%); under the board's load it
+// reads a little low, which errs on the safe side
+static int mvToPct(int mv) {
+  static const int MV[] = {3400, 3550, 3650, 3700, 3750, 3800, 3850, 3920, 4000, 4100, 4180};
+  if (mv <= MV[0])
+    return 0;
+  for (int i = 1; i < 11; i++)
+    if (mv < MV[i])
+      return (i - 1) * 10 + (mv - MV[i - 1]) * 10 / (MV[i] - MV[i - 1]);
+  return 100;
+}
+
 void setWifi(bool on) { g_wifi = on; }
 
 void setMode(int mode) {
@@ -59,6 +83,7 @@ void setMode(int mode) {
     g_used = 0; // it lived on the cable until now: take the cell as charged
   g_mode = mode;
   g_hasBatt = mode != 0;
+  startMode();
   if (g_store)
     g_store->putInt("batt", mode);
   saveIfChanged(true);
@@ -68,7 +93,8 @@ bool hasBattery() { return g_hasBatt; }
 void setOnUsb(bool on) {
   g_onUsb = on;
   // without the wire IO35 floats (no internal pull-down): read it only in mode 2
-  g_charger = g_mode == 2 && analogRead(CHG_PIN) > CHG_ADC_ON;
+  g_charger = g_mode == 2 ? analogRead(CHG_PIN) > CHG_ADC_ON
+                          : g_mode == 3 && digitalRead(CHG3_PIN) == HIGH;
 }
 bool onCable() { return !g_hasBatt || g_onUsb; }
 bool charging() { return g_hasBatt && g_charger && !g_onUsb; }
@@ -82,6 +108,7 @@ void begin(hal::Storage &storage) {
   g_store = &storage;
   g_mode = storage.getInt("batt", 0);
   g_hasBatt = g_mode != 0;
+  startMode();
   int cap = storage.getInt("bcap", 0); // learned capacity, mAh x 10
   g_usable = cap > 0 ? cap / 10.0f : USABLE_MAH;
   g_used = storage.getInt("bused", 0) / 10.0f; // stored as mAh x 10
@@ -137,6 +164,8 @@ void tick(uint32_t now, bool screenOn, int brightPct) {
     return;
   uint32_t dt = now - g_lastTick;
   g_lastTick = now;
+  if (g_mode == 3)
+    g_mv += (readMv() - g_mv) / 4; // ~40 s smoothing: a load step doesn't jump the %
   if (!g_hasBatt)
     return; // no cell: nothing to count
   if (g_onUsb || g_charger) { // the cable / charger powers the board and charges the cell
@@ -155,11 +184,18 @@ void tick(uint32_t now, bool screenOn, int brightPct) {
 }
 
 int percent() {
+  if (measured())
+    return mvToPct(g_mv);
   int p = (int)(100.0f * (1.0f - g_used / g_usable) + 0.5f);
   return p < 0 ? 0 : (p > 100 ? 100 : p);
 }
 
+// under 3 V is no cell on IO35 (a loose or missing wire): the estimate stays
+bool measured() { return g_mode == 3 && g_mv >= 3000; }
+
 float hoursLeft(bool screenOn, int brightPct) {
+  if (measured())
+    return g_usable * percent() / 100.0f / drawMa(screenOn, brightPct);
   float left = (g_usable - g_used) / drawMa(screenOn, brightPct);
   return left > 0 ? left : 0;
 }

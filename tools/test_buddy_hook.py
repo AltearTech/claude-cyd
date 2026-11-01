@@ -342,6 +342,50 @@ class TestHookToBridge(_TmpDir):
         self.assertEqual((d["running"], d["act"], d["tokens"], d["tools"],
                           d["budget"]), (1, "building", 42, 1, 123))
 
+    def test_bash_results_get_their_own_reaction(self):
+        R = lambda cmd, evt="PostToolUse", **tr: bh._reaction(
+            {"tool_name": "Bash", "tool_input": {"command": cmd}, "tool_response": tr}, evt)
+        self.assertEqual(R("pytest -q", stdout="5 passed"), ("celebrate", "TESTES OK"))
+        self.assertEqual(R("pytest -q | tail -3", stdout="2 failed, 3 passed"),
+                         ("error", "TESTE FALHOU"))  # the pipe exits 0
+        self.assertEqual(R("npm test", "PostToolUseFailure"), ("error", "TESTE FALHOU"))
+        self.assertEqual(R("git push origin main"), ("celebrate", "PUSH FEITO"))
+        self.assertEqual(R("git push", "PostToolUseFailure"), ("error", "PUSH FALHOU"))
+        self.assertEqual(R('git commit -m "x"'), ("heart", "COMMIT"))
+        self.assertIsNone(R("ls -la"))
+        self.assertIsNone(bh._reaction({"tool_name": "Read"}, "PostToolUse"))
+
+    def test_push_reaction_rides_the_event(self):
+        self._cfg()
+        self._run({"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": "git push"}, "tool_response": {"stdout": ""},
+                   "session_id": "s1", "cwd": self.dir})
+        d = json.loads(self.link.slot.take())["d"]
+        self.assertEqual((d["fx"], d["fxl"]), ("celebrate", "PUSH FEITO"))
+
+    def test_stop_sends_claudes_last_answer(self):
+        self._cfg()
+        tp = self.path("t.jsonl")
+        with open(tp, "w", encoding="utf-8") as f:
+            for text in ("antes", "## Pronto\n**Tudo** certo com `x`"):
+                f.write(json.dumps({"type": "assistant", "message": {
+                    "content": [{"type": "text", "text": text}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"content": "ok"}}) + "\n")
+        self._connect()
+        self._run({"hook_event_name": "Stop", "session_id": "s1",
+                   "transcript_path": tp, "cwd": self.dir})
+        env = json.loads(self.link.last_reply)
+        self.assertEqual(env["k"], "reply")
+        self.assertEqual(env["d"]["t"], "Pronto Tudo certo com x")
+        self.assertEqual(env["d"]["p"], bh._project({"cwd": self.dir}))
+
+    def test_reply_prefers_the_stop_inputs_copy_and_fits(self):
+        self.assertEqual(bh._last_reply({"last_assistant_message": "oi"}), "oi")
+        self.assertEqual(bh._last_reply({"transcript_path": self.path("none")}), "")
+        body = bh._reply_body("p", "ação " * 400)
+        self.assertLessEqual(len(json.dumps(body)), bh.PAYLOAD_MAX)
+        self.assertTrue(body["t"].endswith("..."))
+
     def test_bad_budget_still_sends_the_event(self):
         self._cfg(budget="lots")
         self._run({"hook_event_name": "Stop"})

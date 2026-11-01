@@ -201,6 +201,9 @@ void renderHeadline(const char *st) {
   TFT_eSPI &t = tft();
   const Geo &g = G();
   const char *chip = stateLabel(st);
+  const net::AppState &s = net::hub.state();
+  if (s.fxLbl.length() && s.fx == st) // a reaction with its own word ("PUSH FEITO")
+    chip = s.fxLbl.c_str();
   uint16_t col = stateColor(st);
   if (chipShown != chip || chipCol != col) {
     chipShown = chip;
@@ -379,6 +382,7 @@ void renderStatic(const char *st) {
   const Geo &g = G();
   renderTopBar();
   clearAroundClawd();
+  replyBtn.w = 0; // only the your-turn screen has it
   bool asleep = !strcmp(st, "sleep");
   yourTurn = needsYou(st) || asleep;
   cardsOn = !needsYou(st);
@@ -406,6 +410,15 @@ void renderStatic(const char *st) {
       bool last = i == 2 || !g.msgCy[i + 1];
       gtext(m[i], g.colX, capMid(&VT25, g.msgCy[i]), &VT25, last ? C_AMBER : C_TEXT, C_BG,
             g.centre ? C_BASELINE : L_BASELINE);
+    }
+    // Claude's answer to read, when it came for what this screen shows
+    net::AppState &ns = net::hub.state();
+    int full = t.width() - 2 * ackBtn.x;
+    ackBtn.w = full;
+    if (ns.replyTxt.length() && (!ns.focus.length() || ns.focus == ns.replyProj)) {
+      ackBtn.w = (full - 6) / 2;
+      replyBtn = {ackBtn.x + ackBtn.w + 6, ackBtn.y, full - ackBtn.w - 6, ackBtn.h};
+      drawButton(replyBtn, "Resposta", C_BG);
     }
     drawButton(ackBtn, "Entendi", C_CORAL, C_BG, C_CORAL);
     return;

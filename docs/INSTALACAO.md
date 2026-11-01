@@ -179,6 +179,20 @@ os 5 V direto no IO35 (o máximo é 3,3 V). Depois, em *Configurações*, escolh
 Tem bateria e o fio do carregador* e **Aplicar**. Sem o fio, deixe em *Tem bateria*: o
 IO35 solto daria leituras falsas.
 
+### Medir a carga de verdade (opcional, 1.8.0+)
+
+Sem isso, a porcentagem do topo é uma estimativa. Para ler a tensão da bateria:
+
+- o divisor do carregador acima sai do **IO35** e vai para o **IO22** (o mesmo P3);
+- do **B+** do módulo, um resistor até o **IO35**, e outro igual do **IO35** ao **GND**
+  (VO−). Use dois de **10 kΩ ou mais** (100 kΩ é o ideal): esse divisor fica ligado na
+  bateria o tempo todo, e dois de 220 Ω a esvaziariam (uns 10 mA parados).
+
+Meça antes de ligar: no IO35, metade da tensão da bateria (1,8 a 2,1 V); no IO22, 2,5 V
+com o carregador e 0 V sem ele. Depois escolha *Bateria: Mede a bateria no IO35 e o
+carregador no IO22* e **Aplicar**. Abaixo de 3 V no IO35 a placa entende que o fio não
+está lá e volta à estimativa.
+
 ## 7. Atualizar e reinstalar
 
 - **O PC se atualiza sozinho**: 2 minutos depois de abrir e depois a cada 6 horas, o

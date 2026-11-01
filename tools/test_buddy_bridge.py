@@ -187,12 +187,50 @@ class TestAskHttp(unittest.TestCase):
     def test_battery_setting_goes_to_the_device(self):
         self.assertEqual(self._req("POST", "/battery", {"batt": 1})[0], 502)  # no device
         self._connect()
-        for bad in (3, -1, True, "1", None):
+        for bad in (4, -1, True, "1", None):
             self.assertEqual(self._req("POST", "/battery", {"batt": bad})[0], 400)
         self.assertEqual(self._req("POST", "/battery", {"batt": 1}), (200, {"ok": True}))
         env = json.loads(self.link.worker.sent[-1])
         self.assertEqual((env["k"], env["d"]), ("batt", {"batt": 1}))
         self.assertEqual(self._req("POST", "/battery", {"batt": 2}), (200, {"ok": True}))
+
+
+    def test_reply_waits_for_the_next_connect(self):
+        self.assertEqual(self._req("POST", "/reply", {"p": "a", "t": "feito"})[0], 202)
+        self.assertEqual(json.loads(self.link.last_reply)["k"], "reply")
+        self._connect()
+        self.assertEqual(self._req("POST", "/reply", {"p": "a", "t": "de novo"}), (200, {"ok": True}))
+        env = json.loads(self.link.worker.sent[-1])
+        self.assertEqual((env["k"], env["d"]), ("reply", {"p": "a", "t": "de novo"}))
+
+
+class TestWatch(unittest.TestCase):
+    def test_a_long_running_call_is_told_once(self):
+        now = 10000.0
+        run = lambda t0, st=0: ["Bash", "npm run dev", st, t0]
+        pj = {"web": {"c": 0, "t": [["m", 1, "principal", "x", 1, 0, 2, 0,
+                                     [run(now - 700), run(now - 900, 1)]]]}}
+        told = set()
+        got = bb.stuck_runs(pj, now, told)
+        self.assertEqual(got, [{"tool": "Bash", "c": "npm run dev", "p": "web", "m": 11,
+                                "ts": 10000000}])
+        self.assertEqual(bb.stuck_runs(pj, now + 60, told), [])  # once
+        pj["web"]["t"][0][8][0][2] = 1  # it finished: forgotten
+        bb.stuck_runs(pj, now + 90, told)
+        self.assertEqual(told, set())
+
+    def test_an_idle_session_or_a_fresh_call_is_not_stuck(self):
+        now = 10000.0
+        idle = {"a": {"t": [["m", 1, "principal", "x", 0, 1, 2, 0, [["Bash", "x", 0, 0]]]]}}
+        fresh = {"a": {"t": [["s", 1, "Plan", "x", 1, 0, 2, 0, [["Read", "f", 0, now - 30]]]]}}
+        self.assertEqual(bb.stuck_runs(idle, now, set()), [])
+        self.assertEqual(bb.stuck_runs(fresh, now, set()), [])
+        self.assertEqual(len(bb.stuck_runs(fresh, now + 600, set())), 1)  # a subagent counts
+
+    def test_clock_carries_the_utc_offset(self):
+        b = bb.clock_body(1800000000)
+        self.assertEqual(b["t"], 1800000000)
+        self.assertEqual(b["z"], time.localtime(1800000000).tm_gmtoff)
 
 
 class TestHelpers(unittest.TestCase):

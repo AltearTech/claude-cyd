@@ -21,6 +21,10 @@ o companion para Windows.
 | **Permissão**, como aviso: a ferramenta, o comando e o projeto; a resposta é no Claude | Conexão: automática, só cabo USB ou só WiFi |
 | **Uso do Claude**: medidores da sessão de 5 h, da semana e do Fable | WiFi da placa pelo cabo, limites de uso, abrir a sessão em *Abrir no PC* |
 | **Conexão sem cabo**: WiFi configurado na própria tela da CYD | **Assistente**: instalar numa CYD nova, atualizar, resetar e reinstalar |
+| **Resposta**: na tela "sua vez", a última resposta do Claude para ler na placa | Aviso de ferramenta rodando há 10 min ou mais (ex.: um servidor esquecido) |
+| **Reações**: o Clawd comemora testes que passam, push e commit, e faz careta quando um teste falha | Hora do PC para o relógio da placa |
+| **Atividade**: um quadriculado das últimas 5 semanas (depois de Tendências) | Bateria medida no IO35 (opcional, `batt` 3) |
+| **Relógio** sob o Clawd dormindo quando não há agente; economia com bateria fraca | |
 | **Ajustes** (toque longo): silêncio, brilho, estatísticas, calibração do toque | Aviso quando a placa está numa versão antiga |
 
 A placa fala com o PC pelo **cabo USB** ou pelo **WiFi** da casa. Não há Bluetooth.
